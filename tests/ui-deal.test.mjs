@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { makeGame } from './bot.mjs';
 import { fakeCtx, checkHTML } from './helpers/ctx.mjs';
 import { ASSETS } from '../js/config.js';
+import { initialOf } from '../js/avatar.js';
 import * as D from '../js/deal.js';
 import * as UI from '../js/ui/deal.js';
 
@@ -73,15 +74,19 @@ test('the stepper names the stages, marks the current one and what is done', { s
   const g = world(), r = start(g, fixedLot(g));
   let h = UI.stepperHTML(model(r)); assert.match(h, /aria-label="Deal stages"/); assert.match(h, /aria-current="step"/);
   assert.ok(h.indexOf('Read') < h.indexOf('Close') && /\(now\)/.test(h) && /\(to come\)/.test(h));
-  r.quick(); r.next(); h = UI.stepperHTML(model(r)); assert.match(h, /✓/); assert.match(h, /\(done\)/);
+  r.quick(); r.next(); h = UI.stepperHTML(model(r)); assert.match(h, /<span class="n" aria-hidden="true"><svg class="gl gl-pip" viewBox="0 0 24 24" aria-hidden="true">/, 'a stage done shows a drawn tick'); assert.doesNotMatch(h, /✓/); assert.match(h, /\(done\)/);
   assert.match(UI.stepperHTML(model(start(g, sell(g)))), /Pitch[\s\S]*Close/);
   const au = start(g, auctionLot(g)); au.quick(); au.next(); assert.match(UI.stepperHTML(model(au)), /Bid/); assert.match(UI.titleOf(model(au)), /^Bid on/);
   assert.match(UI.titleOf(model(start(g, brokenCrate(g)))), /^Repair /);
 });
 
-test('the cast: a large character, a name, their line, and a polite live bubble', { skip: !HAS }, () => {
-  const g = world(), r = start(g, sell(g)), h = UI.castHTML(model(r));
-  assert.match(h, /class="cast-icon"/); assert.match(h, /role="status" aria-live="polite"/); assert.ok(h.includes(UI.titleOf(model(r)).split(' to ')[1].replace(/&/g, '&amp;')) || h.includes('cast-name'));
+test('the cast: a large disc with their initial in the tone of their style, a name, their line, and a polite live bubble', { skip: !HAS }, () => {
+  const g = world(), r = start(g, sell(g)), m0 = model(r), h = UI.castHTML(m0);
+  const ava = /<span class="ava cast-ava" data-style="(\w+)" aria-hidden="true">(.)<\/span>/.exec(h);
+  assert.ok(ava, 'the character is a disc, hidden from a screen reader: the name is printed under it'); assert.equal(ava[1], m0.cast.style, 'tinted by their style'); assert.equal(ava[2], initialOf(m0.cast.name), 'with the first letter of their name');
+  assert.ok(!/cast-icon/.test(h) && !('icon' in m0.cast), 'no picture of a person is an emoji any more');
+  for (const spec of [fixedLot(g), auctionLot(g), brokenCrate(g)]) { const c = model(start(g, spec)).cast; assert.ok(!('icon' in c), `${c.role}: the cast carries no icon`); assert.match(UI.castHTML(model(start(g, spec))), new RegExp(`<span class="ava cast-ava" data-style="${c.style}" aria-hidden="true">${initialOf(c.name)}</span>`), `${c.role} has a disc too`); }
+  assert.match(h, /role="status" aria-live="polite"/); assert.ok(h.includes(UI.titleOf(model(r)).split(' to ')[1].replace(/&/g, '&amp;')) || h.includes('cast-name'));
   r.act({ type: 'pick', angles: ['utility', 'story'] }); const h2 = UI.castHTML(model(r)); assert.notEqual(h, h2, 'the bubble now carries what the buyer said');
   assert.match(UI.castHTML(model(start(g, fixedLot(g)))), /Seller/);
   assert.match(UI.castHTML(model(start(g, brokenCrate(g)))), /Workbench/);
@@ -125,7 +130,7 @@ test('the result screen reveals what the lot really was, what Quick and an exper
   const lot = g.s.lots[4].find((l) => l.mode === 'fixed'); lot.truth = { q: 0.8137, fake: false, defects: [{ id: 'd0', label: 'SECRETFLAW-a' }] };
   const r = start(g, { kind: 'buy', zone: 4, lotId: lot.id }); r.quickAll(); r.finish();
   const h = html(r);
-  for (const want of ['81% condition, genuine', 'SECRETFLAW-a', 'Quick', 'Expert', 'You', 'Why', '+', 'XP', 'Lesson'.slice(0, 0) + 'lesson', 'Continue']) assert.ok(h.toLowerCase().includes(want.toLowerCase()), `result lacks ${want}`);
+  for (const want of ['81% of its described condition, genuine', 'SECRETFLAW-a', 'Quick', 'Expert', 'You', 'Why', '+', 'XP', 'Lesson'.slice(0, 0) + 'lesson', 'Continue']) assert.ok(h.toLowerCase().includes(want.toLowerCase()), `result lacks ${want}`);
   assert.match(h, /aria-label="How you compare"/); assert.match(h, /class="vs quick/); assert.match(h, /class="vs expert/); assert.match(h, /class="vs you/);
   assert.match(h, /<blockquote class="lesson">/);
   const s = start(g, sell(g)); s.quickAll(); s.finish(); const hs = html(s);
@@ -195,7 +200,7 @@ test('toggling Assist mid-deal reaches the game in progress (haggle advice, a wi
 test('Close: first the three openings, then the moves; only legal moves are enabled; the board shows both numbers and the read', { skip: !HAS }, () => {
   const g = world(), r = start(g, fixedLot(g)); r.quick(); r.next();
   let h = UI.closeHTML(model(r));
-  assert.equal((h.match(/data-deal="anchor"/g) || []).length, 3); assert.match(h, /Lowball/); assert.match(h, /Generous/); assert.ok(!/data-deal="hold"/.test(h)); assert.match(h, /Your read of their limit/);
+  assert.equal((h.match(/data-deal="anchor"/g) || []).length, 3); assert.match(h, /Lowball/); assert.match(h, /Generous/); assert.ok(!/data-deal="hold"/.test(h)); assert.match(h, /Your read of their lowest price/);
   r.act({ type: 'anchor', level: 'low' }); h = UI.closeHTML(model(r));
   for (const a of ['hold', 'concede', 'split', 'accept', 'walk']) assert.match(h, new RegExp(`data-deal="${a}"`));
   assert.match(h, /Raise your offer/); assert.match(h, /neg-track/); assert.match(h, /role="img" aria-label="\d+ rounds? left of \d+"/);
@@ -316,12 +321,47 @@ test('the session survives a game that changed under it: the buyer left, the cra
 // ------------------------------------------------------------------ the sheet's styles
 test('css/ui-deal.css uses tokens only: every var() exists, no hex colours, no !important, reduced motion is left to the global rule', () => {
   const css = readFileSync(new URL('../css/ui-deal.css', import.meta.url), 'utf8'), base = readFileSync(new URL('../css/styles.css', import.meta.url), 'utf8');
-  const defined = new Set([...base.matchAll(/--([\w-]+):/g)].map((m) => m[1])); defined.add('zg'); defined.add('za');
+  const defined = new Set([...base.matchAll(/--([\w-]+):/g)].map((m) => m[1])); defined.add('zg'); defined.add('za'); defined.add('gl'); // (--gl is the one a rule of this sheet sets for the mask of its mark; the marks themselves are --gl-* in styles.css)
   for (const [, name] of css.matchAll(/var\(--([\w-]+)/g)) assert.ok(defined.has(name), `--${name} is not a token`);
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), 'no hard-coded hex colours'); assert.ok(!/!important/.test(css));
   assert.ok(/@keyframes/.test(css) && /prefers-reduced-motion/.test(base), 'its animations are switched off by the global reduced-motion rule in styles.css');
   assert.match(css, /dialog\.deal/);
   const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8'); assert.match(index, /css\/ui-deal\.css/);
+});
+
+test('css/ui-deal.css keeps the angle bars visible in forced colors: the bar is the only printed sign of how well the goods back an angle', () => {
+  const css = readFileSync(new URL('../css/ui-deal.css', import.meta.url), 'utf8');
+  assert.match(css, /@media \(forced-colors: active\) \{ \.angle \.abar i \{ forced-color-adjust: none; background-color: Highlight; background-image: none; \} \}/, 'a fill that forced colors would paint in the Canvas color is a system color instead');
+  assert.ok(css.indexOf('@media (forced-colors: active) { .angle .abar i') > css.indexOf('.angle .abar i { display: block'), 'and the rule comes after the fill it replaces');
+});
+
+test('the folds keep what the player opened across the sheet\'s paints, and each summary holds the keyboard (data-fid)', { skip: !HAS }, () => {
+  const g = world(), fold = (h, key) => new RegExp(`<details class="deal-(?:more|log)" data-fold="${key}"( open)?><summary data-fid="fold-${key}">`).exec(h);
+  const opened = (h, key) => { const m = fold(h, key); assert.ok(m, `${key}: a fold with a data-fid on its summary`); return !!m[1]; };
+  const reads = start(g, fixedLot(g)), picks = start(g, sell(g)), bids = start(g, auctionLot(g)); bids.quick(); bids.next(); assert.equal(bids.key, 'bid');
+  for (const [run, key, build] of [[reads, 'probes', UI.readHTML], [picks, 'angles', UI.pitchHTML], [bids, 'moods', UI.bidHTML]]) {
+    assert.equal(opened(build(model(run)), key), false, `${key}: shut until the player opens it`);
+    assert.equal(opened(build({ ...model(run), open: { [key]: true } }), key), true, `${key}: open when the session says so`);
+    assert.equal(opened(build({ ...model(run), open: { other: true } }), key), false, `${key}: and only for its own key`);
+  }
+  const done = start(g, fixedLot(g)); done.quick(); done.next(); done.quick(); done.finish();
+  assert.equal(opened(UI.resultHTML({ ...model(done), open: { why: true } }), 'why'), true, 'Why this result');
+  const talk = (open) => UI.castHTML({ cast: { name: 'Dev', role: 'buyer', hello: 'hi', style: 'steady' }, says: ['one', 'two'], say: 'two', open });
+  assert.equal(opened(talk({ log: true }), 'log'), true, 'Talk so far'); assert.equal(opened(talk(undefined), 'log'), false);
+  const src = readFileSync(new URL('../js/ui/deal.js', import.meta.url), 'utf8');
+  assert.ok(!/<details class="deal-(more|log)">/.test(src), 'no fold is written by hand: each comes from foldHTML, which keeps its state and its data-fid');
+  assert.match(src, /m\.open = session\.open/); assert.match(src, /d\.addEventListener\('toggle', onToggle, true\)/); assert.match(src, /d\.removeEventListener\('toggle', onToggle, true\)/);
+  assert.match(src, /const onToggle = \(e\) => \{ const k = e\.target\?\.dataset\?\.fold; if \(k\) ses\.open\[k\] = !!e\.target\.open; \};/);
+});
+
+test('a paint keeps the fold the player opened: a probe, a pick, a bid and the Assist box do not shut it', { skip: !HAS }, () => {
+  const { g, ctx, last } = fresh(), ses = UI.openDeal(ctx, fixedLot(g));
+  assert.ok(/data-fold="probes"><summary data-fid="fold-probes">/.test(last()), 'the Read opens with its fold shut');
+  ses.open.probes = true; // what the sheet's toggle listener writes when the player opens it
+  ses.acts.probe({ dataset: { id: 'look' } }); assert.ok(/data-fold="probes" open>/.test(last()), 'a probe draws the sheet again, and the fold is as it was left');
+  ses.open.probes = false; ses.acts.probe({ dataset: { id: 'serial' } }); assert.ok(/data-fold="probes"><summary/.test(last()), 'and a fold the player shut stays shut');
+  const a = fresh(), as = UI.openDeal(a.ctx, auctionLot(a.g)); as.run.quick(); as.acts.next(); assert.equal(as.run.key, 'bid');
+  as.open.moods = true; as.acts.bid(); assert.ok(/data-fold="moods" open>/.test(a.last()), 'a bid does not shut the moods');
 });
 
 test('the keyboard: every control is a real button or input, Stop answers Space and Enter, and focus goes to the new stage', () => {

@@ -8,12 +8,12 @@
 .cx-none { margin: .6rem 0; }
 
 /* cards */
-.cx-card { width: 100%; display: grid; grid-template-columns: 2.4rem minmax(0, 1fr); gap: .6rem; align-items: start; text-align: left; padding: .5rem .65rem; background: var(--panel2); border: 1px solid var(--line); color: var(--ink); font: inherit; border-radius: 2px; min-height: 3rem; }
+.cx-card { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); text-align: left; padding: .5rem .65rem; background: var(--panel2); border: 1px solid var(--line); color: var(--ink); font: inherit; border-radius: 2px; min-height: 3rem; }
 button.cx-card { cursor: pointer; } button.cx-card:hover { border-color: var(--gold); }
 .cx-card.locked { border-style: dashed; background: transparent; color: var(--mute); }
-.cx-ic { font-size: 1.5rem; line-height: 1.25; text-align: center; }
-.cx-ic.big { font-size: 2.5rem; }
-.cx-ic.sil { filter: brightness(0) invert(.55); }
+.cx-card.has-gl { grid-template-columns: 2.4rem minmax(0, 1fr); gap: .6rem; align-items: start; } /* the category's drawing in its tile, then the words */
+.cx-card.locked .gl { filter: brightness(0) invert(.55); } /* a page not yet unlocked is the silhouette of its drawing */
+.cx-group h3 .gl, .cx-cats .gl, .cx-link .gl { margin-right: .3rem; }
 .cx-tx { min-width: 0; overflow-wrap: anywhere; }
 .cx-tx b { font-size: .95rem; } .cx-tx small { display: block; color: var(--mute); font-size: .78rem; line-height: 1.35; margin-top: .1rem; }
 .cx-tx .cx-hint { color: var(--gold); }
@@ -27,6 +27,8 @@ button.cx-card { cursor: pointer; } button.cx-card:hover { border-color: var(--g
 .cx-head h3 { margin: 0; font-size: 1.25rem; text-transform: none; overflow-wrap: anywhere; } #cx-t:focus { outline: none; }
 .cx-meta { margin: .3rem 0 0; display: flex; gap: .3rem; flex-wrap: wrap; }
 .cx-sum { font-size: 1.02rem; border-left: 4px solid var(--cyan); padding-left: .7rem; }
+.cx-more .cx-ex { margin-inline: .75rem; }
+
 .cx-formula { background: var(--bg); border: 1px solid var(--line); border-left: 4px solid var(--cyan); padding: .55rem .75rem; white-space: pre-wrap; overflow-x: auto; color: var(--cyan); margin: .4rem 0; font-size: .88rem; }
 .cx-sec h4 { margin: .9rem 0 .3rem; text-transform: uppercase; letter-spacing: .06em; font-size: .76rem; color: var(--mute); }
 .cx-sec ul, .cx-sec ol { margin: .25rem 0; padding-left: 1.3rem; } .cx-sec li { margin: .2rem 0; overflow-wrap: anywhere; }

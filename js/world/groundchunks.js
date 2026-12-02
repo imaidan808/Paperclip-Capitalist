@@ -15,9 +15,9 @@ const DESC = { S: 1, ox: 0, oy: 0, N: 0, bleed: 1, buf: null, img: null, scene: 
  * the supersampling included), `n` its side in pixels and `ss` its supersampling. One record, reused: a layer reads it during its own call and never keeps it.
  */
 export function chunkDescriptor(w, view, info) {
-  const b = bufFor(info.n), d = DESC;
+  const d = DESC, b = bufFor(info.n);
   view.maxZ = LAYOUT.maxZ; // the base reads the island's highest ground to know which tiles can reach into the rectangle (T1's view always carried it)
-  d.S = info.k; d.ox = view.x0; d.oy = view.y0; d.N = info.n; d.bleed = info.ss; d.buf = b.buf; d.img = b.img; d.scene = sceneOf(lockedOf(w.unlocked));
+  d.S = info.k; d.ox = view.x0; d.oy = view.y0; d.N = info.n; d.bleed = info.ss; d.buf = b.buf; d.img = b.img; d.scene = sceneOf(lockedOf(w.unlocked)); // (the layers over the base read the scene too)
   return d;
 }
 /** Let go of the pixel buffers (a world that gives its memory back, a test). */

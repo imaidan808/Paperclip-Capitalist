@@ -1,15 +1,18 @@
 // The overlay on top of the world: player card, the three numbers that matter, the clock, the mission tracker and the news ticker.
 // Pure builders: (ctx) -> HTML. Interaction is data-act attributes handled in shell.js.
 import { PERKS, TOTAL_DAYS, xpForLevel } from '../config.js';
+import { initialOf } from '../avatar.js';
 import { fmtMoney as money } from '../market.js';
+import { MONEY_SUMS } from '../meta/quests.js';
 import { esc, settings } from './common.js';
 import { audio, speakerState, audioDefaults } from '../audio/index.js';
+import { gl, questGlyph, bgGl } from './glyphs.js';
 
 const lvlBase = xpForLevel; // the engine's level curve (config.js)
 
 export function playerCard(ctx) {
   const g = ctx.g(), s = g.s, lv = g.level(), lo = lvlBase(lv), hi = lvlBase(lv + 1), p = Math.max(0, Math.min(1, (s.xp - lo) / (hi - lo)));
-  const icons = s.perks.map((id) => `<i title="${esc(PERKS[id].name)}">${PERKS[id].icon}</i>`).join('') || '<i>📎</i>';
+  const icons = s.perks.map((id) => `<i title="${esc(PERKS[id].name)}">${bgGl(id, 'gl-sm')}</i>`).join('') || (g.sandbox ? '' : `<i class="ini">${esc(initialOf(s.handle))}</i>`); // two Backgrounds, or, with none, the initial of the player's name; a lesson's rehearsal has none and its handle is "You", so its disc stays empty rather than show a stray Y
   if (g.sandbox) { // a lesson is a rehearsal in a game of its own: the XP, the level and the skill points it adds up are not the player's, so none is shown (the reward screen pays the real ones)
     return `<button class="pcard" data-anchor="player-card" data-act="dock" data-d="quests" aria-label="${esc(s.handle)}, practicing a lesson. Open quests and skills.">
     <span class="ring" style="--p:0%"><span class="av">${icons}</span></span>
@@ -35,26 +38,30 @@ export function hudHTML(ctx) {
   const fl = (k, v) => (prev[k] == null || Math.abs(v - prev[k]) < 0.005 ? '' : v > prev[k] ? ' up' : ' down');
   U.prev = { cash: s.cash, nw };
   const clock = S.canSetClock()
-    ? `<button class="ibtn" data-anchor="hud-clock" data-act="pause" aria-pressed="${S.clock.paused}" aria-label="${S.clock.paused ? 'Resume the clock' : 'Pause the clock'}">${S.clock.paused ? '▶' : '⏸'}</button>
+    ? `<button class="ibtn" data-anchor="hud-clock" data-act="pause" aria-pressed="${S.clock.paused}" aria-label="${S.clock.paused ? 'Resume the clock' : 'Pause the clock'}">${gl(S.clock.paused ? 'ctl-play' : 'ctl-pause')}</button>
        <label class="sr" for="spd">Game speed</label><select id="spd" data-change="speed" data-fid="spd">${[0.25, 1, 4, 16, 64].map((v) => `<option value="${v}" ${S.clock.speed === v ? 'selected' : ''}>${v}x</option>`).join('')}</select>`
     : `<span class="chip info">Class clock ${S.clock.paused ? 'paused' : S.clock.speed + 'x'}</span>`;
-  const room = S.roomInfo ? `<span class="chip ${S.room?.state === 'open' ? 'good' : 'warn'}">Room ${esc(S.roomInfo.code)}</span>` : '';
+  const refused = S.room?.state === 'refused', tone = S.room?.state === 'open' ? 'good' : 'warn';
+  // Where there is a roster to open (a student in a relay room that took part in presence, not switched off) the chip is the button that opens it; everywhere else it is the note it always was.
+  const room = !S.roomInfo ? '' : !refused && S.rosterOn?.() === true
+    ? `<button class="chip ${tone}" data-act="roster" data-fid="room" aria-haspopup="dialog" aria-label="Room ${esc(S.roomInfo.code)}, who is here">Room ${esc(S.roomInfo.code)}</button>`
+    : `<span class="chip ${tone}"${refused ? ' title="The relay refused this device: its Founder ID is in use in this room by another connection."' : ''}>Room ${esc(S.roomInfo.code)}${refused ? ' (not joined)' : ''}</span>`;
   return `${playerCard(ctx)}
     <div class="res" role="group" aria-label="Your numbers">
       <button class="rs${fl('cash', s.cash)}" data-anchor="hud-cash" data-act="breakdown" data-k="cash" data-fid="r-cash"><small>Cash</small><b class="mono gold">${money(s.cash)}</b></button>
       <button class="rs${fl('nw', nw)}${s.insolvent ? ' neg' : ''}" data-anchor="hud-networth" data-act="breakdown" data-k="nw" data-fid="r-nw"><small>Net worth</small><b class="mono">${money(nw)}</b></button>
       <button class="rs" data-anchor="hud-day" data-act="breakdown" data-k="day" data-fid="r-day"><small>Day</small><b class="mono">${g.day}<span class="mute">/${TOTAL_DAYS}</span></b><span class="bar" role="progressbar" aria-label="Game progress" aria-valuemin="0" aria-valuemax="${TOTAL_DAYS}" aria-valuenow="${g.day}"><i data-bar="day"></i></span></button>
     </div>
-    <div class="ctl">${room}${clock}${speakerHTML()}<button class="ibtn" data-act="help" aria-label="Help">?</button><button class="ibtn" data-act="menu" aria-label="Menu">☰</button></div>`;
+    <div class="ctl">${room}${clock}${speakerHTML()}<button class="ibtn" data-act="help" aria-label="Help">${gl('ctl-help')}</button><button class="ibtn" data-act="menu" aria-label="Menu">${gl('ctl-menu')}</button></div>`;
 }
 
 /** The current objective: an Academy mission while the player is learning, otherwise the lowest-district active quest. */
 export function trackerHTML(ctx) {
-  const t = ctx.U.tracker?.(ctx) ?? (() => { const q = ctx.progress?.current(); return q ? { title: q.def.title, desc: q.def.desc, icon: q.def.icon, p: q.p, n: q.n, drawer: 'quests' } : null; })();
+  const t = ctx.U.tracker?.(ctx) ?? (() => { const q = ctx.progress?.current(); return q ? { title: q.def.title, desc: q.def.desc, glyph: questGlyph(q.def.goal.event), p: q.p, n: q.n, drawer: 'quests', money: !!(q.def.goal.sum && MONEY_SUMS.has(q.def.goal.sum)) } : null; })();
   if (!t) return '';
   const f = t.n ? Math.max(0, Math.min(1, t.p / t.n)) : 0;
   // Reading order is Goal, title, words, count; the stylesheet lays the count at the top right and, on a small screen, shows only title and bar (the rest is read out).
-  return `<button class="tracker" data-anchor="tracker" data-act="dock" data-d="${t.drawer || 'quests'}"><small class="tk-lb">Goal</small><b>${t.icon || '🎯'} ${esc(t.title)}</b><span class="tk-ds">${esc(t.desc || '')}</span>${t.n ? `<span class="bar green" role="progressbar" aria-valuemin="0" aria-valuemax="${t.n}" aria-valuenow="${Math.min(t.p, t.n)}" aria-label="Goal progress"><i style="width:${f * 100}%"></i></span><small class="mono tk-ct">${Math.min(+t.p.toFixed(1), t.n)} / ${t.n}</small>` : ''}</button>`;
+  return `<button class="tracker" data-anchor="tracker" data-act="dock" data-d="${t.drawer || 'quests'}"><small class="tk-lb">${t.glyph ? gl(t.glyph) + ' ' : ''}Goal</small><b>${esc(t.title)}</b><span class="tk-ds">${esc(t.desc || '')}</span>${t.n ? `<span class="bar green" role="progressbar" aria-valuemin="0" aria-valuemax="${t.n}" aria-valuenow="${Math.min(t.p, t.n)}" aria-label="Goal progress"><i style="width:${f * 100}%"></i></span><small class="mono tk-ct">${t.money ? `${money(Math.min(t.p, t.n))} / ${money(t.n)}` : `${Math.min(+t.p.toFixed(1), t.n)} / ${t.n}`}</small>` : ''}</button>`;
 }
 
 export function tickerHTML(ctx) {
@@ -62,5 +69,5 @@ export function tickerHTML(ctx) {
   const n = list.find((x) => x.level !== 'info' || x.milestone) || list[0];
   if (!n) return '';
   const idx = all.indexOf(n);
-  return `<button class="tick ${n.level}" data-anchor="ticker" data-act="${n.alert ? 'alert' : 'dock'}" data-i="${idx}" data-d="quests"><small>Day ${Math.floor(n.h / 24) + 1}</small> <span class="tk-t">${esc(n.text)}</span></button>`;
+  return `<button class="tick ${n.level}" data-anchor="ticker" data-act="${n.alert ? 'alert' : 'dock'}" data-i="${idx}" data-d="quests"><small>Day ${Math.min(TOTAL_DAYS, Math.floor(n.h / 24) + 1)}</small> <span class="tk-t">${esc(n.text)}</span></button>`;
 }

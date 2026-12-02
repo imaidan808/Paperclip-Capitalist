@@ -11,15 +11,14 @@
 .mkt-banner { display: grid; gap: .4rem; padding: .7rem .8rem; background: var(--panel2); background: color-mix(in srgb, var(--zg, var(--line)) 16%, var(--panel2)); border: 1px solid var(--line); border-left: 6px solid var(--za, var(--gold)); }
 :root[data-contrast="high"] .mkt-banner { background: var(--panel2); }
 .mkt-banner p { margin: 0; }
+.mkt-banner .cx-more > :not(summary) { margin-inline: .75rem; } /* a paragraph inside the fold keeps the fold's inset (the rule above has the same weight as the fold's and comes after it) */
 .mkt-bhead { display: flex; align-items: center; gap: .65rem; }
 .mkt-bhead > div { display: grid; }
-.mkt-bic { font-size: 2.2rem; line-height: 1; }
+.mkt-bic { display: flex; flex: none; line-height: 1; }
+.mkt-z .gl { display: block; } .mkt-z[aria-pressed="true"] .gl-c { box-sizing: content-box; padding: .1rem; background: var(--bg); border-radius: .3rem; } /* a pressed (gold) button: the drawing on a dark tile */
 .mkt-bname { font-size: 1.05rem; }
-.mkt-blurb { font-size: .9rem; }
 .mkt-rule { font-size: .9rem; }
-.mkt-teach { font-size: .85rem; }
-.mkt-more summary { cursor: pointer; font-size: .82rem; color: var(--cyan); }
-.mkt-more ul { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .82rem; }
+.mkt-banner ul { margin-block: .3rem; padding-left: 1.1rem; font-size: .85rem; }
 .mkt-stats { gap: .4rem; }
 
 /* tabs and the lists under them */
@@ -29,6 +28,7 @@
 .mkt-use { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .mkt-use .btn { text-transform: none; letter-spacing: 0; }
 .mkt-use .btn[aria-pressed="true"] { background: var(--gold); border-color: var(--gold); color: var(--on-gold); }
+.mkt-use .btn[aria-pressed="true"] .gl-c { box-sizing: content-box; padding: .1rem; background: var(--bg); border-radius: .3rem; } /* a pressed (gold) button: the good's drawing on a dark tile */
 
 /* a buyer, as a character */
 .mkt-lead { display: grid; gap: .45rem; padding: .7rem .8rem; background: var(--panel2); border: 1px solid var(--line); min-width: 0; }
@@ -36,7 +36,7 @@
 .mkt-lead.is-urgent { border-color: var(--gold); border-left: 6px solid var(--gold); }
 .mkt-lead.is-fraud { border-color: var(--red); border-style: dashed; }
 .mkt-who { display: flex; align-items: flex-start; gap: .65rem; }
-.mkt-av { flex: none; display: grid; place-items: center; width: 3.4rem; height: 3.4rem; font-size: 2.2rem; line-height: 1; background: var(--bg); border: 2px solid var(--line); border-radius: 50%; }
+.mkt-av { width: 3.2rem; height: 3.2rem; font-size: 1.45rem; } /* the buyer's disc (.ava in styles.css) at the size of a card's head */
 .mkt-id { min-width: 0; }
 .mkt-name { overflow-wrap: anywhere; }
 .mkt-say { margin: .3rem 0 0; padding: .35rem .55rem; font-style: italic; background: var(--bg); border: 1px solid var(--line); border-radius: 2px; }
@@ -50,7 +50,7 @@
 /* a lot, as a booth */
 .mkt-lot, .mkt-rrow { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .2rem .7rem; padding: .7rem .8rem; background: var(--panel2); border: 1px solid var(--line); min-width: 0; }
 .mkt-lot.is-auction { border-left: 6px solid var(--violet); }
-.mkt-ic { font-size: 2rem; line-height: 1; }
+.mkt-ic { line-height: 1; } .mkt-ic .gl { width: 2.25rem; height: 2.25rem; }
 .mkt-body { min-width: 0; display: grid; gap: .35rem; }
 .mkt-body p { margin: 0; }
 .mkt-head { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; }
@@ -66,7 +66,7 @@
 .mkt-want { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .4rem; }
 .mkt-wcrate { text-align: left; text-transform: none; letter-spacing: 0; }
 .mkt-wcrate[aria-pressed="true"] { border-color: var(--gold); background: var(--warn-bg); }
-.mkt-wcrate[aria-pressed="true"]::before { content: "✓ "; color: var(--gold); font-weight: 800; }
+.mkt-wcrate[aria-pressed="true"]::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: .3em; vertical-align: -.14em; color: var(--gold); background-color: currentColor; -webkit-mask: var(--gl-tick) center / contain no-repeat; mask: var(--gl-tick) center / contain no-repeat; } /* the crate you chose: a tick (js/art/g-ui.js mark-tick) in the gold of its edge */
+@media (forced-colors: active) { .mkt-wcrate[aria-pressed="true"]::before { forced-color-adjust: none; background-color: ButtonText; } }
 .mkt-matrix { font-size: .8rem; }
 
-@media (max-width: 760px) { .mkt-blurb { display: none; } }

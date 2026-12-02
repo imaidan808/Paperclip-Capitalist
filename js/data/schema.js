@@ -37,8 +37,7 @@ export function validateData(d, { partial = false } = {}) {
     const z = zones[id], w = `zone ${id}`;
     if (!int(id) || id < 1 || id > ZONE_COUNT) { add(`${w}: id out of range`); continue; }
     if (z.id !== id) add(`${w}: id field must equal its key`);
-    for (const k of ['name', 'short', 'icon', 'blurb', 'teaches']) if (typeof z[k] !== 'string' || !z[k].trim()) add(`${w}: ${k} must be a non-empty string`);
-    if (typeof z.blurb === 'string' && z.blurb.length > 160) add(`${w}: blurb over 160 characters`);
+    for (const k of ['name', 'short', 'teaches']) if (typeof z[k] !== 'string' || !z[k].trim()) add(`${w}: ${k} must be a non-empty string`);
     if (z.theme !== THEMES[id - 1]) add(`${w}: theme must be "${THEMES[id - 1]}"`);
     if (z.tier !== tierOf(id)) add(`${w}: tier must be ${tierOf(id)}`);
     if (!num(z.gate) || z.gate < 0 || (id === 1 ? z.gate !== 0 : z.gate <= 0)) add(`${w}: gate must be 0 for zone 1 and > 0 after`);
@@ -72,7 +71,8 @@ export function validateData(d, { partial = false } = {}) {
   for (const [id, a] of Object.entries(assets)) {
     const w = `asset ${id}`;
     if (!ID.test(id)) add(`${w}: id must be camelCase or snake_case ascii`);
-    for (const k of ['name', 'icon']) if (typeof a[k] !== 'string' || !a[k].trim()) add(`${w}: ${k} must be a non-empty string`);
+    if (typeof a.name !== 'string' || !a.name.trim()) add(`${w}: name must be a non-empty string`);
+    if ('icon' in a) add(`${w}: a good carries no icon: its drawing is good-<id> in js/art/g-goods.js (docs/ART_DIRECTION.md 3.6)`);
     if (!num(a.base) || a.base <= 0) add(`${w}: base must be > 0`);
     if (!int(a.sc) || a.sc < 1 || a.sc > 10) add(`${w}: sc (scarcity) must be an integer 1..10`);
     if (!int(a.dep) || a.dep < 1 || a.dep > 10) add(`${w}: dep (depreciation) must be an integer 1..10`);
@@ -101,7 +101,7 @@ export function validateData(d, { partial = false } = {}) {
     const w = `buyer ${id}`;
     if (!ID.test(id)) add(`${w}: id must be camelCase ascii`);
     if (!(int(b.zone) && b.zone >= 1 && b.zone <= ZONE_COUNT)) add(`${w}: zone must be 1..16`);
-    for (const k of ['name', 'icon', 'hello']) if (typeof b[k] !== 'string' || !b[k].trim()) add(`${w}: ${k} must be a non-empty string`);
+    for (const k of ['name', 'hello']) if (typeof b[k] !== 'string' || !b[k].trim()) add(`${w}: ${k} must be a non-empty string`);
     if (typeof b.hello === 'string' && b.hello.length > 90) add(`${w}: hello over 90 characters`);
     if (!num(b.pop) || b.pop < 0.05 || b.pop > 1) add(`${w}: pop must be 0.05..1`);
     const likes = Object.entries(b.like || {});

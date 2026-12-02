@@ -2,14 +2,15 @@
 // unless the player joins a classroom room (and then only pseudonymous game numbers).
 // Screens: title -> setup (the Background draft) -> academy (first run only) -> game -> debrief; instructor is its own branch.
 import { Session, Clock, kv, cleanOwner, describeSave } from './session.js';
-import { roomCode, cleanCode } from './net.js';
-import { $, esc, delegate, applySettings, initDialog, settingsDialog, dlg, toast } from './ui/common.js';
+import { roomCode, cleanCode, cleanRelay } from './net.js';
+import { DEFAULT_RELAY } from './config.js';
+import { $, esc, delegate, applySettings, initDialog, settingsDialog, dlg, toast, relayOf } from './ui/common.js';
 import { mountDraft, replaceRunHTML } from './ui/draft.js';
 import { FOLLOW_NOTE, RECOVER_WAIT_SECONDS } from './ui/room-notes.js';
 import { pendingRoom } from './audio/index.js';
 
 // What the title screen and the Draft need is imported above; the screens that need the game (the world and its art, the Academy's sandbox, the instructor's dashboard, the debrief) are loaded the first time
-// they open, with import(): the page used to fetch all 135 modules (952 KB gzipped) before it could show a heading. `LOAD` names each by a literal path (scripts/preload.mjs reads them), and the staged page
+// they open, with import(). `LOAD` names each by a literal path (scripts/preload.mjs reads them), and the staged page
 // asks the browser to fetch the rest once it is idle (`prefetchRest`), so Begin does not wait for the network on a connection that has had a minute.
 const LOAD = {
   academy: () => import('./ui/academy.js'),
@@ -44,6 +45,7 @@ function go(screen, arg) {
   root._acts = {};
   dlg.close();
   window.scrollTo(0, 0);
+  if (screen === 'game') import('./world/baseclient.js').then((m) => m.bootBaseClient()).catch(() => {}); // (the workers that make the ground's chunks boot as the game is asked for, 0.4 s each, while its screen and its world are made: a title screen holds none)
   const need = (NEEDS[screen] || []).filter((n) => !mods[n]);
   if (!need.length) return show(screen, arg, mine);
   root.innerHTML = '<p class="loading mono mute" role="status">Loading&hellip;</p>';
@@ -91,14 +93,14 @@ function openAcademy(after, only) { pending = { ...(after ? { after } : {}), ...
 const screens = {
   title() {
     const saved = kv.get('save'), instr = kv.get('instr'), instrKey = instr ? S.recoveryCodeFor(instr.code) : null;
-    const relay = params.get('relay') || kv.get('relay') || '';
+    const relay = cleanRelay(params.get('relay') || kv.get('relay') || DEFAULT_RELAY); // the link's, then the one this browser kept, then the default (js/config.js)
     const room = cleanCode(params.get('room'));
     const academyDone = !!kv.get('academyDone');
     root.innerHTML = `
       <div class="hero">
         <p class="mono mute small" style="margin:0">A 90-day entrepreneurship simulation for higher education</p>
         <h1>PAPERCLIP<br>CAPITALIST</h1>
-        <p class="sub">Everyone starts with one paperclip and $0. Draft two of twelve Backgrounds, trade your way up through sixteen districts, play the deals yourself in the skill games, survive the shocks, and out-think a class full of founders chasing the same obvious deal.</p>
+        <p class="sub">Everyone starts with one paperclip and $0. Draft two of twelve Backgrounds, trade up through sixteen districts and outthink a class chasing the same deal.</p>
         <ul class="sc-facts" aria-label="What is in the game"><li><b>1</b> paperclip, <b>$0</b></li><li><b>12</b> Backgrounds</li><li><b>16</b> districts</li><li><b>5</b> skill games</li><li><b>10</b> Academy missions</li></ul>
         <div class="row" style="justify-content:center">
           ${saved ? `<button class="btn big" data-act="resume">Resume your run</button>` : ''}
@@ -107,33 +109,35 @@ const screens = {
         </div>
         <div class="choices">
           <section class="panel" data-room-panel><h2>Join a classroom</h2><label for="jc">Room code from your instructor</label><input id="jc" maxlength="8" autocomplete="off" style="text-transform:uppercase" value="${esc(room)}">
-            <details class="gap"><summary class="small">Relay server (only if your instructor gave you one)</summary><label for="jr" class="gap">Relay URL</label><input id="jr" placeholder="wss://relay.example.edu" value="${esc(relay)}"></details>
+            <details class="gap"><summary class="small">Relay (only if your instructor gave one)</summary><label for="jr" class="gap">Relay URL</label><input id="jr" placeholder="wss://relay.example.edu" value="${esc(relay)}"></details>
             <button class="btn gap" data-act="join">Join</button></section>
-          <section class="panel"><h2>Instructor</h2><p class="small mute">Create a room, set the pace, deploy shocks and export grades. With no relay, students join from other tabs of this browser (each tab is its own founder); students on other devices need a relay.</p>
-            <label for="ir">Relay URL (optional)</label><input id="ir" placeholder="wss://relay.example.edu" value="${esc(relay)}">
+          <section class="panel"><h2>Instructor</h2><p class="small mute">Set the pace, deploy shocks and export grades.</p>
+            <label for="ir">Relay URL (blank: other tabs of this browser only; other devices need one)</label><input id="ir" placeholder="wss://relay.example.edu" value="${esc(relay)}">
             <div class="row gap"><button class="btn" data-act="instr">Create a room</button>${instr ? `<button class="btn ghost" data-act="instr-resume">Reopen room ${esc(instr.code)}</button>` : ''}</div>
             ${instrKey ? `<details class="gap"><summary class="small">Recovery code for room ${esc(instr.code)}</summary><p class="small mute">Keep it somewhere safe. With the room code it lets you run this room from another device, or after this browser has forgotten it.</p><p class="mono" id="ik-show" tabindex="0">${esc(instrKey)}</p></details>` : ''}
-            <details class="gap" id="ires"><summary class="small">Resume as instructor: take back a room (another device, or this browser forgot it)</summary>
-              <p class="small mute">A room runs from the browser that made it. To run it from here, enter its room code and the recovery code you saved. The Relay URL above must be the one your students joined with. This dashboard waits about ${RECOVER_WAIT_SECONDS} seconds to hear the class's clock, and starts paused if nobody answers.</p>
+            <details class="gap" id="ires"><summary class="small">Resume as instructor: take back a room</summary>
+              <p class="small mute">A room runs from the browser that made it. To run it from another device, or after this browser forgot it, enter its room code and the recovery code you saved. The Relay URL above must be the one your students joined with. This dashboard waits about ${RECOVER_WAIT_SECONDS} seconds to hear the class's clock, and starts paused if nobody answers.</p>
               <label for="ic" class="gap">Room code</label><input id="ic" maxlength="8" autocomplete="off" style="text-transform:uppercase" value="${esc(instr?.code || '')}">
               <label for="ik" class="gap">Recovery code</label><input id="ik" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx">
               <button class="btn ghost gap" data-act="instr-recover">Take the room back</button>
               <p class="tiny mute" id="ires-note">${esc(FOLLOW_NOTE)}</p></details></section>
-          <section class="panel"><h2>Accessible by design</h2><p class="small mute">Keyboard-only play, screen-reader announcements, high contrast, reduced motion and adjustable text. No account, no tracking, no personal data.</p><button class="btn ghost" data-act="a11y">Display and sound settings</button></section>
+          <section class="panel"><h2>Accessible by design</h2><p class="small mute">Keyboard and screen-reader play, high contrast, reduced motion, adjustable text. No account, no tracking.</p><button class="btn ghost" data-act="a11y">Display and sound settings</button></section>
         </div>
+        <p class="tiny mute" id="build-note" aria-live="polite"></p>
       </div>`;
+    afterLoad(() => import('./build.js').then(({ stamp }) => stamp($('#build-note', root))).catch(() => {})); // which build this browser runs, and whether a later one is live (js/build.js): not needed for the first screen, so it is fetched after the page has loaded
     delegate(root, {
       resume() { if (tryResume()) enter(); else go('title'); },
       solo() { pending = { solo: true }; go('setup'); },
       academy() { openAcademy(() => go('title')); },
-      join() { const code = cleanCode($('#jc').value); if (code.length < 3) { toast('Enter the room code from your instructor.', 'warn'); return; } const rl = $('#jr').value.trim(); kv.set('relay', rl); pending = { room: { code, relay: rl } }; go('setup'); },
-      instr() { const rl = $('#ir').value.trim(); kv.set('relay', rl); startInstructor(roomCode(), rl, true); },
+      join() { const code = cleanCode($('#jc').value); if (code.length < 3) { toast('Enter the room code from your instructor.', 'warn'); return; } const rl = relayOf($('#jr').value); if (rl === null) { $('#jr').closest('details').open = true; $('#jr').focus(); return; } kv.set('relay', rl); pending = { room: { code, relay: rl } }; go('setup'); },
+      instr() { const rl = relayOf($('#ir').value); if (rl === null) return; kv.set('relay', rl); startInstructor(roomCode(), rl, true); },
       'instr-resume'() { startInstructor(instr.code, instr.relay, false, instr); },
       'instr-recover'() {
         const code = cleanCode($('#ic').value), owner = cleanOwner($('#ik').value);
         if (code.length < 3) { toast('Enter the room code.', 'warn'); return; }
         if (!owner) { toast('The recovery code is 32 letters and digits, in groups of four. Check it and try again.', 'warn'); return; }
-        const rl = $('#ir').value.trim(); kv.set('relay', rl);
+        const rl = relayOf($('#ir').value); if (rl === null) return; kv.set('relay', rl);
         startInstructor(code, rl, false, null, owner);
       },
       a11y() { settingsDialog(); },
@@ -175,6 +179,7 @@ const screens = {
   // The Academy mounts its own sandbox; done or skipped, it is not shown again by itself.
   academy() {
     let live = true;
+    S.setHere(0, 'academy'); // the room is told this student is in a lesson, not in the world (js/session.js)
     const only = pending?.only; // a single lesson to replay (from the Codex), else the whole course
     const finish = () => {
       if (!live) return;
@@ -204,6 +209,7 @@ const screens = {
 
   debrief() {
     if (!S.game) return go('title');
+    S.setHere(0, 'debrief'); // the room is told this student is reading, not trading (js/session.js)
     const m = mods.debrief.mountDebrief(root, S, { onBack: () => go('game') });
     cleanup = () => m.destroy();
   },
@@ -225,9 +231,9 @@ function startInstructor(code, relay, fresh, saved, owner) {
   if (solo) kv.set('save', solo);
   S.mode = 'instructor';
   if (fresh) S.clock = new Clock({ hour: 0, paused: true, speed: 1 });
-  else if (saved) { S.clock = new Clock(saved.clock); Object.assign(S.difficulty, saved.difficulty || {}); S.ghosts = saved.ghosts ?? 36; S.algo = saved.algo ?? true; }
+  else if (saved) { S.clock = new Clock(saved.clock); Object.assign(S.difficulty, saved.difficulty || {}); S.ghosts = saved.ghosts ?? 36; S.algo = saved.algo ?? true; S.presenceMode = ['full', 'online', 'off'].includes(saved.presence) ? saved.presence : 'full'; }
   S.joinRoom({ code, relay, role: 'instructor', handle: 'Instructor', owner, recover: !!owner && !saved });
-  kv.set('instr', { code, relay, clock: S.clock.toJSON(), difficulty: S.difficulty, ghosts: S.ghosts, algo: S.algo });
+  kv.set('instr', { code, relay, clock: S.clock.toJSON(), difficulty: S.difficulty, ghosts: S.ghosts, algo: S.algo, presence: S.presenceMode });
   go('instructor');
   if (fresh) keepRecoveryCode(code);
 }
@@ -248,10 +254,15 @@ function keepRecoveryCode(code) {
 setInterval(() => {
   S.tick();
   kv.tab.touch(); // (a tab that is a founder of its own keeps its claim on the slot fresh, so a copy of the tab is told from a refresh of it: js/identity.js)
-  if (S.mode === 'instructor' && S.roomInfo && Date.now() % 5000 < 260) kv.set('instr', { code: S.roomInfo.code, relay: S.roomInfo.relay, clock: S.clock.toJSON(), difficulty: S.difficulty, ghosts: S.ghosts, algo: S.algo });
+  if (S.mode === 'instructor' && S.roomInfo && Date.now() % 5000 < 260) kv.set('instr', { code: S.roomInfo.code, relay: S.roomInfo.relay, clock: S.clock.toJSON(), difficulty: S.difficulty, ghosts: S.ghosts, algo: S.algo, presence: S.presenceMode });
 }, 250);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) S.tick(); else S.save(true); });
+// the instructor's switch is written down as soon as it is changed: the heartbeat above writes the record only every five seconds, and a reload inside them would bring back the old word (and a quiz's `off` would silently turn into `full`)
+S.on((t) => { if (t === 'switch' && S.mode === 'instructor' && S.roomInfo) kv.set('instr', { code: S.roomInfo.code, relay: S.roomInfo.relay, clock: S.clock.toJSON(), difficulty: S.difficulty, ghosts: S.ghosts, algo: S.algo, presence: S.presenceMode }); });
+document.addEventListener('visibilitychange', () => { S.setAway(document.hidden); if (!document.hidden) S.tick(); else S.save(true); }); // (a hidden tab tells the room it is away)
 addEventListener('pagehide', () => { S.save(true); kv.tab.release(); });
+
+/** Run `f` now if the page has loaded, else once it has: what the first screen does not need (the build stamp, the rest of the game) is asked for after the load event, so the first screen's fetches are the static graph and nothing more (tests/page-budget.test.mjs B4). */
+const afterLoad = (f) => (document.readyState === 'complete' ? f() : addEventListener('load', f, { once: true }));
 
 // ---- the rest of the game, fetched while the browser is idle
 // The staged page (scripts/stage.mjs) lists the modules that only a later screen needs in <script type="application/json" id="pc-lazy">, and does not preload them: the title screen is not held up by
@@ -262,13 +273,16 @@ function prefetchRest() {
   try { list = JSON.parse(document.getElementById('pc-lazy')?.textContent || '[]'); } catch { list = []; }
   if (!Array.isArray(list) || !list.length || navigator.connection?.saveData) return;
   const idle = (f) => (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 2000 }) : setTimeout(f, 300));
+  // The island's static scene (the layout, then the coast and the opening ground's colours) is built once everything is on its way, while the title and the draft are on screen. It was about half a second of the world's
+  // first frame on a Mac and four times that on a slower laptop, and nothing in it depends on the player. A player who presses Begin before it has run waits for the same work as before.
+  const warmWorld = () => { import('./world/scene.js').catch(() => {}); };
   const pump = () => {
     for (const href of list.splice(0, 8)) { const l = document.createElement('link'); l.rel = 'modulepreload'; l.href = href; l.setAttribute('fetchpriority', 'low'); document.head.append(l); }
-    if (list.length) idle(pump);
+    if (list.length) idle(pump); else idle(warmWorld);
   };
   idle(pump);
 }
-if (document.readyState === 'complete') prefetchRest(); else addEventListener('load', prefetchRest, { once: true });
+afterLoad(prefetchRest);
 
 // ---- boot
 if (S.game == null && kv.get('save') && params.get('resume') === '1') { if (tryResume()) enter(); else go('title'); } else go('title');

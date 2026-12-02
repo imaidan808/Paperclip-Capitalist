@@ -14,8 +14,9 @@
 //   royalty                one daily payment on a stream both sides really hold, never more in total than was agreed
 //   rewound                a student telling the instructor how far its rewind could go
 import { Game } from './engine.js';
-import { Cohort, makeSynth, synthSnapshot, synthFlags, median, cleanSnap, cleanClock, cleanInject, cleanOffer, cleanAsset, cleanDifficulty, cleanId, DEFAULT_DIFFICULTY, num, text, nwCeiling } from './cohort.js';
-import { Room, cleanCode } from './net.js';
+import { Cohort, makeSynth, synthSnapshot, synthFlags, median, cleanSnap, cleanClock, cleanInject, cleanOffer, cleanAsset, cleanDifficulty, cleanId, DEFAULT_DIFFICULTY, PRESENCE_MODES, num, text, nwCeiling } from './cohort.js';
+import { cleanName } from './names.js';
+import { Room, cleanCode, cleanRelay } from './net.js';
 import { openTab, makeKv } from './identity.js';
 import { SEC_PER_HOUR, TOTAL_HOURS, TOTAL_DAYS, EEI_FLOOR_DEFAULT, ASSETS, ZONES, SWAPS, EVENTS } from './config.js';
 import { hash01 } from './rng.js';
@@ -43,6 +44,7 @@ export const CLOCK_WAIT_MS = 6000;
 const MAX_PEERS = 450;                 // founders with a snapshot: a relay room holds 400 (server/relay.mjs) plus the instructor and some slack
 const MAX_GHOSTS = 100;                // names that said hello and sent nothing else: a flood of them must never crowd out a student who has data
 const MAX_FLAGS = 500;
+const MAX_PRES_Q = 600;                // presence frames that wait for the lazy module (js/presence.js) to load: the replay of a room of 400 (the relay replays one here a member) and some more
 const MAX_INCOMING = 24, MAX_INCOMING_PER = 6;
 const ONLINE_MS = 20000;               // heard from in this long: online
 const COHORT_MS = 2000;                // the market's view of the class is rebuilt at most this often, however many snapshots arrive
@@ -125,6 +127,12 @@ export class Session {
     this.rewindReport = new Map();   // instructor: pid -> how far that student's rewind went
     this.injected = new Map();       // shock id -> the hour it begins: the shocks this room's instructor sent. With the scheduled ones and the algorithmic ones the seed rolls, the room's own record of what happened to it
     this.lastError = null;           // the last message that threw (the room carries on)
+    // Presence (docs/ARCHITECTURE.md): the room's table and feed of who is where, in js/presence.js, which is loaded when a room with a relay is joined (not part of the first screen). Never part of the game.
+    this.presence = null; this._presQ = [];                      // the table (null until it has loaded, in a solo run and in a room between tabs), and what arrived while it loaded
+    this._here = { z: 0, s: '' }; this._away = typeof document !== 'undefined' && document.hidden === true; // where this student is and what they are doing; a hidden tab is away (one opened in the background is, from the start)
+    this._presDead = false;                                      // the module could not be loaded, after a few tries: what arrives is not kept for it
+    this.presenceMode = 'full';                                  // what students see of each other, set by the instructor (the clock carries it): full | online | off
+    this._hereSent = null; this._hereAt = 0; this._hereTimer = 0; this._actTimes = [];
     this.ckDays = new Set(); this.ckSkip = new Set(); this.cohortDirty = false; this.rosterDirty = false;
     this.timers = { snap: 0, clock: 0 };
     this.t = { snap: 0, save: 0, clock: 0, refresh: 0, cohort: 0, roster: 0 };
@@ -226,13 +234,13 @@ export class Session {
     this.kv.set('save', { v: 1, mode: this.mode, worldSeed: this.worldSeed, difficulty: this.mode === 'student' ? this.difficulty : undefined, clock: this.clock.toJSON(), room: this.roomInfo, state: this.game.s, delivering, savedAt: now });
   }
   reset() {
-    this.kv.del('save'); this._clearCkpt(); this.leaveRoom(); this.game = null; this.mode = 'solo'; this.clock = new Clock({ speed: 1 });
+    this.kv.del('save'); this._clearCkpt(); this.leaveRoom(); this.game = null; this.mode = 'solo'; this.clock = new Clock({ speed: 1 }); this._here = { z: 0, s: '' }; // (a new run, or another room, is not told where the last one stood)
     this.peers.clear(); this.incoming = []; this.sent.clear(); this.accepting.clear(); this.delivering.clear(); this.settled.clear(); this.flags = []; this.rewindReport.clear(); this.injected.clear(); this.cohort.setPeers([]);
   }
 
   // ---- room
   joinRoom({ code, relay = '', role = 'student', handle, owner, recover = false }) {
-    code = String(code);
+    code = String(code); relay = cleanRelay(relay); // however the address came in (a form, a link, a saved room), the browser needs wss://: a pasted https address is made one
     const switching = this.roomInfo && this.roomInfo.code !== code;
     this._closeRoom();
     if (switching) this._resetRoomSettings();
@@ -242,6 +250,18 @@ export class Session {
     // The relay hands the seat to whoever brings it, whatever Founder ID they have.
     const token = role === 'instructor' ? this._ownerFor(code, owner) : undefined;
     this.room = new Room({ code, pid: this.pid, key: this.key, handle: h, role, relay: relay || undefined, owner: token });
+    let welcomed = false; // (the first welcome of a connection comes with the hello the join has just sent; a later one comes after a reconnect)
+    this.room.oncaps = (caps) => { // what the relay promises comes with each connection, so a student says where they are again after every reconnect; presence is cosmetic and never gets to break the connection it rides on
+      try {
+        if (caps && caps.size) { // the relay's welcome (an empty set is the connection dropping)
+          if (this.presence) this.presence.resync(); // a goodbye that fell in a gap of this page's own connection was never heard, by a student's table as by the instructor's: the relay's replay brings back those still here
+          if (welcomed) this.room.send({ t: 'hello' }); // and the relay is told who this is again: one that has restarted knows nobody, and one that has not keeps an alias only as long as it keeps the Founder ID
+          welcomed = true;
+        }
+        this._sendHere(true); this.emit('presence');
+      } catch { /* a listener of the page threw: the connection carries on */ }
+    };
+    if (relay) this._loadPresence();
     this.roomInfo = { code, relay, role };
     this.mode = role === 'instructor' ? 'instructor' : 'student';
     this.worldSeed = code;
@@ -258,21 +278,27 @@ export class Session {
       if (this.game) this._wire();
     } else { this.clockAdopted = true; this.clockHeard = true; this._loadRoster(code); }
     this.room.on((m) => this._onMsg(m));
-    this.room.onstate = () => this.emit('room');
+    this.room.onstate = () => { this.emit('room'); const why = this.roomRefusal(); if (why) this.emit('note', { level: 'bad', text: why }); };
     this.room.send({ t: 'hello' });
     if (this.game) this._sendSnap(true);
     this.emit('room');
   }
+  /** The words for a room the relay refused (its close code 1008, which the transport does not retry), or null while it has not. The one thing a player can do is a room that nobody has bound their Founder ID in first. */
+  roomRefusal() {
+    if (this.room?.state !== 'refused' || !this.roomInfo) return null;
+    return `Room ${this.roomInfo.code} would not take this device: its Founder ID is already in use there. Ask your instructor to open a new room, and join that one.`;
+  }
   _closeRoom() {
     if (this.room) this.room.close();
     this.room = null; this.roomInfo = null; this.peers.clear(); this.cohort.setPeers([]);
+    this.presence = null; this._presQ = []; this._presDead = false; this._hereSent = null; this._actTimes = []; if (this._hereTimer) clearTimeout(this._hereTimer); this._hereTimer = 0; // (where this student is stays: a new room is told afresh)
     for (const k of Object.keys(this.timers)) { if (this.timers[k]) clearTimeout(this.timers[k]); this.timers[k] = 0; }
     this.incoming = []; this.accepting.clear(); this.delivering.clear(); this.settled.clear(); this.flags = []; this.rewindReport.clear(); this.injected.clear(); this.cohortDirty = false;
   }
   /** What a classroom tunes belongs to the classroom: leaving it, or starting a new one, puts every dial back. */
   _resetRoomSettings() {
     Object.assign(this.difficulty, DEFAULT_DIFFICULTY());
-    this.ghosts = 36; this.algo = true; this.cohort.ghosts = 36; this.cohort.refresh();
+    this.ghosts = 36; this.algo = true; this.cohort.ghosts = 36; this.cohort.refresh(); this.presenceMode = 'full';
     if (this.game) this.game.env.algo = true;
   }
   leaveRoom() {
@@ -348,13 +374,16 @@ export class Session {
         break;
       }
       case 'hello': {
+        this._pres(m, from);
         this._admit(from, false);
         if (!this._peer(from, m)) return;
         if (this.mode === 'instructor' && this.hidden.has(from)) this.room?.send({ t: 'visible', to: from, visible: false }); // a founder who comes back is still hidden
         if (this.mode === 'instructor') this._clockSoon(); else if (g) this._snapSoon();
         break;
       }
+      case 'here': case 'act': this._pres(m, from); break; // where a member is, and what a student just did: the instructor's table and feed, never the game
       case 'bye': {
+        this._pres(m, from);
         const p = this.peers.get(from);
         if (p && !p.snap) this.peers.delete(from); else if (p) { p.seen = 0; this.rosterDirty = true; } // a student who left is away, and keeps their last snapshot for the gradebook
         this._flushCohort();
@@ -415,6 +444,89 @@ export class Session {
       default: break;
     }
   }
+  // ---- presence (js/presence.js; docs/ARCHITECTURE.md, "Presence"): who is where, and what just happened. Cosmetic: nothing here reads or writes the game.
+  /** The module is loaded when a room with a relay is joined, by every role (a student needs it to word what it reports). It is a promise for a moment: what arrives meanwhile waits in a queue with a bound. */
+  _importPresence() { return import('./presence.js'); }
+  _loadPresence(attempt = 1) {
+    const room = this.room;
+    this._importPresence().then((m) => {
+      if (this.room !== room) return; // the room was left, or another joined, while it loaded
+      this.presence = new m.Presence({ now: () => Date.now() });
+      for (const [q, from] of this._presQ.splice(0)) this._pres(q, from);
+      this.emit('presence');
+    }, () => { // a connection that blinked: tried again, three times in all, and then the dashboard goes on with its snapshots (what arrives is no longer kept for a module that is not coming)
+      if (attempt >= 3) { this._presQ.length = 0; this._presDead = true; return; }
+      const t = setTimeout(() => { if (this.room === room && !this.presence) this._loadPresence(attempt + 1); }, 500 * attempt);
+      t.unref?.();
+    });
+  }
+  /** What the room says of itself: the instructor keeps the table for the dashboard, and a student for the roster and the classmates in the world (what a student SEES of it is the instructor's switch: `classmates`, `figures`). Only over a relay (a room between tabs has no presence).
+   *  It is cosmetic: whatever it does, it never gets to break the room's own handling of a message. */
+  _pres(m, from) {
+    try {
+      if (this.room?.kind !== 'relay') return;
+      if (!this.presence) { if (!this._presDead && this._presQ.length < MAX_PRES_Q) this._presQ.push([m, from]); return; }
+      if (this.presence.apply(m, from)) this.emit('presence');
+    } catch { /* a listener of the page threw */ }
+  }
+  /** What to call a classmate: the alias their snapshot or their hello gave, cleaned as every name is (js/names.js: nothing invisible, nothing that reorders the text, at most 24 characters), else the placeholder every player starts with.
+   *  Never what a `here` says: a relay of before the switch takes that from the sender's frame, so a page could put another's name in it. */
+  nameOf(pid) {
+    const p = this.peers.get(pid), n = cleanName(p?.snap?.handle) || cleanName(p?.handle);
+    return n || (typeof pid === 'string' && pid.length > 3 ? 'Founder-' + pid.slice(3) : String(pid));
+  }
+  /** The classmates a student may see, by the instructor's switch: with everything shown, who is online, where and doing what; with `online`, who is online and no district; with `off`, nobody. Not oneself, not the instructor. */
+  classmates() {
+    if (this.mode !== 'student' || !this.presence || this.presenceMode === 'off') return [];
+    const full = this.presenceMode === 'full', out = [];
+    for (const m of this.presence.list()) if (m.online && m.pid !== this.pid) out.push({ pid: m.pid, name: this.nameOf(m.pid), z: full ? m.z : 0, s: m.s });
+    return out.sort((a, b) => a.name.localeCompare(b.name) || (a.pid < b.pid ? -1 : 1));
+  }
+  /** The classmates drawn in the world: those who are playing in a district, when everything is shown. */
+  figures() { return this.presenceMode === 'full' ? this.classmates().filter((c) => c.s === 'play' && c.z >= 1) : []; }
+  /** Whether a student has a roster to open: in a relay room that took part in presence (the relay promised the channel, the module has loaded) and the instructor has not switched it off. */
+  rosterOn() { return this.mode === 'student' && !!this.presence && this.presenceMode !== 'off' && this.room?.kind === 'relay' && this.room.can?.('here') === true; }
+  /** The instructor's switch: what students see of each other. It goes out with the clock, and students keep sending where they are in every mode (the instructor's panel needs it). */
+  setPresenceMode(mode) {
+    if (this.mode !== 'instructor' || !PRESENCE_MODES.includes(mode)) return;
+    this.presenceMode = mode; this._sendClock(); this.emit('switch', mode); this.emit('change');
+  }
+  /** Where this student is (a district; 0 when not in the world) and what they are doing (one word: `play`, `academy`), for the room. Said when it changes, at most once a second (the last place stands), and again after every reconnect;
+   *  not said to a relay that has not promised to take it. The instructor says nothing: it is not a figure in the world. */
+  setHere(z, s) {
+    z = Number.isInteger(z) && z >= 0 && z <= 99 ? z : 0;
+    s = typeof s === 'string' && /^[a-z]{1,12}$/.test(s) ? s : 'play';
+    if (this._here.z === z && this._here.s === s) return;
+    this._here = { z, s };
+    this._sendHere(false);
+  }
+  /** A hidden tab is away, and says so; it says where it is again when it is back. */
+  setAway(away) { away = !!away; if (this._away === away) return; this._away = away; this._sendHere(false); }
+  _sendHere(force) {
+    const room = this.room, h = this._here;
+    if (!room || this.mode !== 'student' || !h.s || !room.can?.('here')) return; // (a stand-in room with no `can` promises nothing)
+    const want = { z: h.z, s: this._away ? 'away' : h.s }, sent = this._hereSent;
+    if (!force && sent && sent.z === want.z && sent.s === want.s) return;
+    const wait = 1000 - (Date.now() - this._hereAt);
+    if (!force && wait > 0) { if (!this._hereTimer) this._hereTimer = setTimeout(() => { this._hereTimer = 0; this._sendHere(false); }, wait); return; }
+    this._hereAt = Date.now(); this._hereSent = want;
+    room.send({ t: 'here', z: want.z, s: want.s });
+  }
+  /** The engine's events, as the shell sees them: the few that are news for the instructor (a district opened, a shock, a milestone, insolvency, an exit; js/presence.js `actOf`) go to it as an `act`, and the rest are nothing. */
+  reportEvent(evt) {
+    const a = this.presence && this.mode === 'student' ? this.presence.actOf(evt, this.hourNow()) : null;
+    if (a) this._sendAct(a);
+  }
+  _sendAct(a) {
+    const room = this.room;
+    if (!room || this.mode !== 'student' || !room.can?.('act')) return;
+    const now = Date.now(), t = this._actTimes;
+    while (t.length && now - t[0] > 5000) t.shift();
+    if (t.length >= 8) return; // a flood is held to eight in five seconds (the relay holds it to ten, and then to two a second)
+    t.push(now);
+    try { room.send({ t: 'act', ...a }); } catch { /* a line for the instructor is never worth a swap or a day */ }
+  }
+
   /** Room for a classmate in the table, before the record is made. Two kinds are counted apart: a founder with a snapshot (at most MAX_PEERS: only one silent for ten minutes is replaced) and a name that has only said hello
    *  (at most MAX_GHOSTS: the stalest goes, so a flood of hellos, from a script that opens a connection, greets and leaves, can never fill the table and keep a real student out of the gradebook). */
   _admit(from, withSnap) {
@@ -453,7 +565,10 @@ export class Session {
     if (fromInstructor && c.difficulty) Object.assign(this.difficulty, c.difficulty);
     if (fromInstructor && c.ghosts != null) { this.ghosts = c.ghosts; this.cohort.ghosts = c.ghosts; this.cohort.refresh(); }
     if (fromInstructor && c.algo != null) { this.algo = c.algo; if (this.game) this.game.env.algo = c.algo; }
+    const was = this.presenceMode;
+    if (fromInstructor) this.presenceMode = c.presence || 'full'; // a clock that does not carry the switch means everything is shown
     if (first) this._rebase();
+    if (was !== this.presenceMode) { try { this.emit('presence'); } catch { /* a listener of the page threw: the clock was adopted */ } }
   }
   /** A run that has not been played, started before the class clock was heard, starts again at the class's hour (everyone starts identical, whenever they sit down). Not played means nothing bought, sold, swapped,
    *  signed or borrowed and no skill point spent. Time that passed on its own (the clock came late and the game ran by itself meanwhile) and lessons played on the title screen (their XP, skill points and Codex pages
@@ -513,7 +628,7 @@ export class Session {
   _sendClock() {
     if (this.mode !== 'instructor' || !this.room || this.recovering) return; // a recovered room has not heard the class's hour yet: the clock it would send is a made-up one
     this.t.clock = Date.now();
-    this.room.send({ t: 'clock', hour: this.clock.now(), speed: this.clock.speed, paused: this.clock.paused, difficulty: cleanDifficulty(this.difficulty), ghosts: this.ghosts, algo: this.algo });
+    this.room.send({ t: 'clock', hour: this.clock.now(), speed: this.clock.speed, paused: this.clock.paused, difficulty: cleanDifficulty(this.difficulty), ghosts: this.ghosts, algo: this.algo, presence: this.presenceMode });
   }
   _tell(to, t, extra = {}) { this.room?.send({ t, to, ...extra }); }
   _announce() { if (this.room && this.game) this._sendSnap(true); }
@@ -624,7 +739,7 @@ export class Session {
     for (const [id, d] of this.delivering) { // committed, and no word yet that the proposer took the delivery: say it again (the proposer answers a repeat the same way), quickly at first and then every half minute
       const age = wall - d.at, due = d.tries < DELIVER_TRIES ? age >= DELIVER_RETRY_MS * d.tries * d.tries : wall - (d.last ?? d.at) >= DELIVER_SLOW_MS;
       if (!due) continue;
-      if (age > DELIVER_HOLD_MS) { this.delivering.delete(id); g.note('warn', `${d.name} has not said the swap arrived. If it did not, ask them to check the offer: what you gave is already with them.`); continue; }
+      if (age > DELIVER_HOLD_MS) { this.delivering.delete(id); g.note('warn', `${d.name} has not said the swap arrived. What you gave is already with them, so ask them to check the offer.`); continue; }
       d.tries++; d.last = wall; this._tell(d.to, 'deliver', d.payload);
     }
     if (this.mode === 'student') this._persistCkpt();
@@ -780,16 +895,16 @@ export class Session {
     const g = this.game, i = this.incoming.find((x) => x.offer.id === offerId);
     if (!i) return { ok: false, msg: 'That offer expired.' };
     const offer = { ...i.offer, want: { ...i.offer.want, assets: this._ownWant(i.offer) } };
-    if (!offer.want.assets) return { ok: false, msg: 'You no longer hold the asset they asked for.' };
+    if (!offer.want.assets) return { ok: false, msg: 'You no longer hold the crate they asked for.' };
     const chk = g.checkOffer(offer);
-    if (!chk.ok) return { ok: false, msg: `Blocked: ${(chk.variance * 100).toFixed(0)}% off fair market value.`, chk };
+    if (!chk.ok) return { ok: false, msg: `Blocked: the two sides are ${(chk.variance * 100).toFixed(0)}% apart.`, chk };
     if (offer.want.cash > g.s.cash) return { ok: false, msg: 'You do not have the cash they asked for.' };
     const name = i.handle || i.offer.from;
     this.accepting.set(offerId, { offer, from: i.offer.from, name, at: Date.now() });
     this.incoming = this.incoming.filter((x) => x !== i);
     this._tell(i.offer.from, 'accept', { offerId, handle: this.handle });
     this.emit('change');
-    return { ok: true, msg: `Accepted. Waiting for ${name} to confirm; nothing changes hands until they do.` };
+    return { ok: true, msg: `Accepted. Nothing changes hands until ${name} confirms.` };
   }
   /** Step one, received by the proposer: it must still hold the escrow. If so it is held for this classmate (it cannot be withdrawn or expire under them) and they are told to go ahead. */
   _onAccept(m, from) {
@@ -835,7 +950,7 @@ export class Session {
     const g = this.game, id = cleanId(m.offerId), e = id && g?.s.escrow.find((x) => x.offerId === id);
     if (!e || m.to !== this.pid || e.lockedBy !== from || !e.recalling) return;
     delete e.recalling; e.lockedAt = Date.now() + RENEW_MS - LOCK_MS; e.holds = (e.holds || 0) + 1; // (the next lapse is RENEW_MS from now)
-    g.note('info', `${this.peers.get(from)?.handle || 'Your counterparty'} has already sent their side. It is on its way, so your offer stays held.`);
+    g.note('info', `${this.peers.get(from)?.handle || 'Your counterparty'} has already sent their side. Your offer stays held while it arrives.`);
     this.emit('change');
   }
   /** Received by the proposer, in answer to a recall: they never committed, so nothing of theirs is on its way. The hold is let go and the offer is open again (the owner may withdraw it). */
@@ -860,7 +975,7 @@ export class Session {
       return;
     }
     const held = this._ownWant(p.offer), offer = held && { ...p.offer, want: { ...p.offer.want, assets: held } };
-    const r = offer ? g.acceptOffer(offer) : { ok: false, msg: 'You no longer hold the asset they asked for.' };
+    const r = offer ? g.acceptOffer(offer) : { ok: false, msg: 'You no longer hold the crate they asked for.' };
     if (!r.ok) {
       this._tell(from, 'abort', { offerId: id });
       g.note('bad', `${p.name}: ${r.msg} Nothing changed hands.`);
@@ -868,7 +983,7 @@ export class Session {
       const payload = { offerId: id, deliver: { cash: r.deliver.cash, assets: r.deliver.assets.map((a) => cleanAsset(a, { fold: true })).filter(Boolean) }, handle: this.handle };
       this._tell(from, 'deliver', payload);
       this.delivering.set(id, { to: from, payload, at: Date.now(), last: Date.now(), tries: 1, name: p.name });
-      g.note('good', `Swap completed with ${p.name}.`);
+      g.note('good', `Swap completed with ${p.name}.`, { kind: 'swap' });
     }
     this.emit('change');
   }
@@ -891,8 +1006,9 @@ export class Session {
       this._tell(from, 'ack', { offerId: id });
     } else { delete e.lockedBy; delete e.lockedAt; delete e.lockLapsed; delete e.recalling; } // a reply that is not that swap changes nothing: the offer is open again, and the hold is let go
     const short = assets.length < want.assets.length || cash < want.cash - 0.005;
-    g.note(r.ok ? (short ? 'warn' : 'good') : 'bad', r.ok ? (short ? `${name} delivered less than the swap said. What arrived was added.` : `${name} accepted. Swap completed.`) : r.msg);
+    g.note(r.ok ? (short ? 'warn' : 'good') : 'bad', r.ok ? (short ? `${name} delivered less than the swap said. What arrived was added.` : `${name} accepted. Swap completed.`) : r.msg, r.ok && !short ? { kind: 'swap' } : undefined);
     this.emit('change');
+    if (r.ok) this._sendAct({ k: 'swap', d: name, h: Math.floor(this.hourNow()) }); // the proposer's side takes the delivery, so one row for one swap on the instructor's feed; after the note and the event, which it can never hold back
   }
   _onAbort(m, from) {
     const g = this.game, id = cleanId(m.offerId), e = id && g?.s.escrow.find((x) => x.offerId === id);
@@ -950,7 +1066,7 @@ export class Session {
   /** A room taken back with its recovery code does not know the class's hour until it has heard it (`recovering`): its clock reads hour 0, paused, and a rewind or a shock measured from it would go to the whole
    *  class at a made-up hour (a rewind to day 1). The dashboard holds those controls, and the session refuses them too, so no other caller can send one. Null when the action may go. */
   _holdWhileRecovering(what) {
-    return this.recovering ? { ok: false, msg: `This room is still waiting to hear the class's clock, so it does not know the class's hour yet. Try ${what} again in a few seconds.` } : null;
+    return this.recovering ? { ok: false, msg: `This room is still waiting to hear the class's clock. Try ${what} again in a few seconds.` } : null;
   }
   inject(kind, { when = 'now', replace = false, cls } = {}) {
     if (this.mode !== 'instructor') return;
@@ -961,7 +1077,7 @@ export class Session {
     this._noteShock(id, at);
     this.room?.send({ t: 'inject', kind, atHour: at, id, replace, cls });
     this.emit('change');
-    return { ok: true, msg: 'Shock sent to the class.', id, atHour: at };
+    return { ok: true, msg: 'Shock sent to the students who are online.', id, atHour: at };
   }
   /** Instructor: give a founder cash (amount above 0) or take it (below 0). It goes to that founder alone and is applied once (js/engine.js adminCash). */
   grant(pid, amount) {
@@ -998,7 +1114,7 @@ export class Session {
     this.clock.set({ hour: to });
     this._sendClock();
     this.emit('change');
-    return { ok: true, msg: 'Rewind sent to all students.', toHour: to };
+    return { ok: true, msg: 'Rewind sent to the students who are online.', toHour: to };
   }
   setDemo(n) {
     this.demo = n;

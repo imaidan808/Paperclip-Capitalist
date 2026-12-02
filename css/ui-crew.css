@@ -25,8 +25,8 @@
 .cr-card[data-st="paused"], .cr-card[data-st="audit"], .cr-card[data-st="nolane"] { border-left-color: var(--gold); border-left-style: dashed; }
 .cr-card[data-st="starved"] { border-left-color: var(--red); border-left-style: dotted; }
 .cr-card.cr-focus { border-color: var(--gold); box-shadow: inset 0 0 0 2px var(--gold); }
-.cr-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; align-items: start; }
-.cr-ic { font-size: 1.6rem; line-height: 1; }
+.cr-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: start; } .cr-top.has-gl { grid-template-columns: auto minmax(0, 1fr) auto; } /* the manager's drawing in its tile, then the name, then the state */
+.cr-kind .gl-tile { justify-self: start; margin-bottom: .1rem; } .cr-active > .row > .gl, .cr-client > .row > .gl-tile { margin-right: .05rem; }
 .cr-name { margin: 0; font-size: .92rem; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
 .cr-lane { margin: .15rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
 .cr-bar { height: .6rem; }
@@ -39,6 +39,7 @@
 .cr-acts { display: flex; flex-wrap: wrap; gap: .4rem; }
 .cr-acts .btn { flex: 1 1 auto; }
 .cr-acts .danger-text { color: var(--red); border-color: var(--red); }
+.cr-acts .danger-text[aria-disabled="true"] { opacity: .85; border-style: dashed; min-height: 2rem; padding-block: .25rem; font-size: .78rem; } /* a Release that is shut is a state, its label says what opens it: a dashed line, not a move's height (the global .5 left its red at 2.5:1; .85 is 4.8:1) */
 .cr-note, .cr-why { margin: 0; border-left: 3px solid var(--field); padding-left: .5rem; }
 .cr-note { border-left-color: var(--gold); }
 .cr-why { color: var(--mute); }
@@ -96,5 +97,5 @@
 @media (max-width: 480px), (max-height: 520px) { .cr-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } } /* a phone, or a phone on its side: two and two, so a sum is never squeezed to a break in the middle of its digits */
 @media (max-width: 480px) {
   .cr-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cr-top { grid-template-columns: auto minmax(0, 1fr); } .cr-top > .chip { grid-column: 1 / -1; justify-self: start; }
+  .cr-top { grid-template-columns: minmax(0, 1fr); } .cr-top.has-gl { grid-template-columns: auto minmax(0, 1fr); } .cr-top > .chip { justify-self: start; } .cr-top.has-gl > .chip { grid-column: 1 / -1; }
 }

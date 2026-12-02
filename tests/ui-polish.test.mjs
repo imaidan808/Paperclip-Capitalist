@@ -42,7 +42,7 @@ test('the result says where you stand against Quick, in words, and its numbers c
   assert.match(low, /class="rver win">Better than Quick/, 'when lower is better, lower wins');
   const walked = UI.resultHTML(result({ you: null }));
   assert.ok(!/rver/.test(walked), 'a walk-away has nothing to compare');
-  assert.match(walked, /walks away/);
+  assert.match(walked, /<dt>You<\/dt><dd>walked away<\/dd>/, 'the one blank row is yours, and you did the walking');
   const h = UI.resultHTML(result({ you: 130 }));
   assert.match(h, /data-count="130" data-fmt="money"/); assert.match(h, /data-count="60" data-fmt="int" data-pre="\+" data-post=" XP">\+60 XP</, 'the text is whole before it counts');
   assert.match(h, /class="vs you/); assert.match(h, /<blockquote class="lesson">/);
@@ -77,7 +77,7 @@ test('one card system: the kit heads the first panel sheet (no @import, so no se
 });
 
 test('the Deal Room sheet keeps the structure the screen reader and the keyboard rely on after the staging', () => {
-  const m = { ...result({ you: 100 }), kind: 'sell', stage: 'result', zone: { name: 'The Scrap Yard', short: 'Scrap Yard', icon: 'S', palette: ['#112233', '#445566'] }, assistLocked: false, assist: false, steps: [], says: [], say: '', cast: { name: 'Wen', icon: 'W', role: 'buyer', hello: 'Hi', style: 'hard' }, plan: { kind: 'sell', asset: { name: 'Clip' }, buyer: { name: 'Wen' } } };
+  const m = { ...result({ you: 100 }), kind: 'sell', stage: 'result', zone: { name: 'The Scrap Yard', short: 'Scrap Yard', icon: 'S', palette: ['#112233', '#445566'] }, assistLocked: false, assist: false, steps: [], says: [], say: '', cast: { name: 'Wen', role: 'buyer', hello: 'Hi', style: 'hard' }, plan: { kind: 'sell', asset: { name: 'Clip' }, buyer: { name: 'Wen' } } };
   const h = UI.sheetHTML(m);
   assert.match(h, /<span class="deal-zone">/); assert.match(h, /class="cast-tag">Buyer</); assert.match(h, /class="cast-mood">hard</);
   assert.match(h, /aria-labelledby="ds-title"/); assert.match(h, /data-stage-head/);
@@ -89,7 +89,8 @@ const contentOf = (css, selector) => { const i = css.indexOf(selector + ' {'); a
 
 test('the best marker prints "best" and nothing a hex escape swallowed', () => {
   const css = read('css/ui-deal.css');
-  assert.equal(contentOf(css, '.vs.best dd::after'), '\u00a0\u2713\u00a0best', 'a hex escape takes up to six digits: the letters after it must be kept apart');
+  assert.equal(contentOf(css, '.vs.best dd::after'), ' best', 'the word is text a screen reader reads; the tick before the figure is a drawn mask (--gl-tick), not a character');
+  assert.match(css, /\.vs\.best dd::before \{ --gl: var\(--gl-tick\); color: var\(--green\); \}/, 'the best row\'s tick is the drawn mark');
   // no generated string in the sheet holds a character from the far planes of Unicode (what a swallowed letter turns into)
   for (const [, raw] of css.matchAll(/content:\s*"([^"]*)"/g)) for (const ch of unescapeCss(raw)) assert.ok(ch.codePointAt(0) < 0x3000, `content "${raw}" holds U+${ch.codePointAt(0).toString(16)}`);
 });
@@ -143,7 +144,7 @@ test('the Deal Room keeps the scoreboard and the buttons in one band along the f
   const phone = css.slice(css.indexOf('@media (max-width: 760px)'));
   assert.match(phone, /\.deal-dock \{ display: contents; \}/);
   assert.match(phone, /\.deal-foot \.btn \{[^}]*white-space: nowrap;/, 'a short button label never breaks in two');
-  const m = { ...result({ you: 100 }), kind: 'sell', stage: 'read', zone: null, assistLocked: false, assist: false, steps: [], says: [], say: '', cast: { name: 'Wen', icon: 'W', role: 'buyer', hello: 'Hi', style: 'steady' }, plan: { kind: 'sell', asset: { name: 'Clip' }, buyer: { name: 'Wen' }, fair: 5, budget: 6 }, cash: 10, view: null, canQuick: true, first: true, stageDone: false };
+  const m = { ...result({ you: 100 }), kind: 'sell', stage: 'read', zone: null, assistLocked: false, assist: false, steps: [], says: [], say: '', cast: { name: 'Wen', role: 'buyer', hello: 'Hi', style: 'steady' }, plan: { kind: 'sell', asset: { name: 'Clip' }, buyer: { name: 'Wen' }, fair: 5, budget: 6 }, cash: 10, view: null, canQuick: true, first: true, stageDone: false };
   const h = UI.sheetHTML({ ...m, stage: 'result', plan: { kind: 'sell', asset: { name: 'Clip' }, buyer: { name: 'Wen' } } });
   assert.ok(!/deal-dock/.test(h), 'a result has neither a scoreboard nor buttons, so no band');
 });

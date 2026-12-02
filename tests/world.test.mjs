@@ -116,10 +116,10 @@ test('the journey is geography: four regions climb from low crowded ground to th
 });
 
 test('roads bend, fork and rejoin, with side paths to lookouts', () => {
-  const main = LAYOUT.edges.filter((e) => !e.path && !e.ferry);
+  const main = LAYOUT.edges.filter((e) => !e.path && !e.ferry && !e.stem); // (the stem of a fork is the straight run from a port to the node where two roads part: a road is its stem and a branch, and the branch bends)
   assert.ok(main.every((e) => e.pts.length >= 4), 'every road bends'); assert.ok(main.some((e) => e.pts.some((p, i) => i && Math.abs(Math.abs(p[0] - e.pts[i - 1][0]) - Math.abs(p[1] - e.pts[i - 1][1])) > 2 && p[0] !== e.pts[i - 1][0] && p[1] !== e.pts[i - 1][1])), 'some run on a diagonal');
   const deg = {}; for (const e of LAYOUT.edges) { deg[e.a] = (deg[e.a] || 0) + 1; deg[e.b] = (deg[e.b] || 0) + 1; }
-  assert.ok(Object.values(deg).some((v) => v >= 3), 'forks: a junction with three roads');
+  assert.ok(Object.values(deg).some((v) => v >= 3), 'forks: a junction with three roads'); assert.ok(Object.entries(deg).filter(([k, v]) => v >= 3 && !/^\d+\./.test(k)).length === 3, 'three of them, and each a junction of its own (j4, j8, j12), none a port');
   assert.ok(LAYOUT.route(2, 3, new Set(ZONE_IDS)) && LAYOUT.route(4, 3, new Set(ZONE_IDS)) && LAYOUT.edges.filter((e) => e.gate === 4 || e.gate === 3).length >= 3, 'two ways between the starter districts: roads rejoin');
   assert.ok(LAYOUT.edges.filter((e) => e.path).length >= 4 && LAYOUT.nodes.size > 0);
   assert.ok(SCENERY.filter((p) => p.t === 'lookout').length >= 4, 'viewpoints at the ends of the paths');
@@ -560,6 +560,59 @@ test('only the primary button acts; lifting one finger after a pinch never jumps
   w.cv._h.pointerup(ev(1, 101, 100, 'pointerup')); assert.equal(acted, 1, 'ending a gesture is not a click');
 });
 
+// ---------------------------------------------------------------- the buyers' opacity: no pop-in, no ghost that vanishes at a fifth
+test('a buyer fades in when it arrives, stands at full strength while it is new, fades out to nothing when its lead goes and is gone only then (no pop in, no ghost that vanishes at 20%)', async () => {
+  const { leadAlpha, leaveEnd, ARRIVE_MS, HOLD_MS, LEAVE_MS } = await import('../js/world/common.js');
+  const b = 20000;
+  assert.equal(leadAlpha(0, null, 5000), 1, 'a buyer made before the first frame is simply there'); assert.equal(leadAlpha(b, null, b), 0, 'one that arrives starts clear');
+  assert.ok(Math.abs(leadAlpha(b, null, b + ARRIVE_MS / 2) - 0.5) < 1e-9, 'and comes in evenly'); assert.equal(leadAlpha(b, null, b + ARRIVE_MS), 1); assert.equal(leadAlpha(b, null, b + 5 * 60000), 1, 'and stays');
+  assert.equal(leadAlpha(b, b + 100, b + 100), leadAlpha(b, null, b + 100), 'a lead that goes at once changes nothing yet: the buyer is not a ghost before it has been seen');
+  assert.equal(leadAlpha(b, b + 100, b + HOLD_MS), 1, 'a new buyer stands at full strength for HOLD_MS before it starts to go'); assert.ok(Math.abs(leadAlpha(b, b + 100, b + HOLD_MS + LEAVE_MS / 2) - 0.5) < 1e-9, 'and then goes evenly'); assert.equal(leadAlpha(b, b + 100, b + HOLD_MS + LEAVE_MS), 0, 'to nothing, not to a fifth');
+  assert.equal(leaveEnd(b, b + 100), b + HOLD_MS + LEAVE_MS, 'it is gone when it has faded and not before');
+  assert.equal(leadAlpha(b, b + 60000, b + 60000), 1); assert.equal(leadAlpha(b, b + 60000, b + 60000 + LEAVE_MS), 0); assert.equal(leaveEnd(b, b + 60000), b + 60000 + LEAVE_MS, 'an old buyer fades from the moment its lead goes');
+  // never up again once it is going, never down while it is arriving: a buyer's opacity is one rise, a plateau and one fall
+  for (const leaveAt of [b + 10, b + 900, b + 2600, b + 9000, b + 90000]) { let prev = -1, falling = false; for (let t = b; t <= leaveEnd(b, leaveAt) + 100; t += 25) { const a = leadAlpha(b, t >= leaveAt ? leaveAt : null, t); if (a < prev - 1e-12) falling = true; if (falling) assert.ok(a <= prev + 1e-12, `up again at ${t - b} after leaving at ${leaveAt - b}`); prev = a; } assert.equal(prev, 0); }
+});
+
+test('the world draws a buyer at the opacity of leadAlpha, and takes it out of the world only when it has faded', async () => {
+  const { leadAlpha, leaveEnd, ARRIVE_MS, HOLD_MS, LEAVE_MS } = await import('../js/world/common.js');
+  const g = newGame(3); openTo(g, 2); for (let i = 0; i < 4; i++) g._spawnLead(1, false, true);
+  const { w } = await world(g, { zone: 1, sel: new Set() }); w.focusZone(1, false); w.draw();
+  const e = [...w.ents.values()].find((x) => x.type === 'lead'); assert.ok(e, 'a buyer in the world');
+  const alphas = []; for (const m of ['fill', 'fillRect', 'stroke']) w.ctx[m] = () => { alphas.push(w.ctx.globalAlpha); };
+  const strongest = (t) => { w.t = t; w.vt = t; w.env.t = t; alphas.length = 0; w.ctx.globalAlpha = 1; w.drawEnt(w.ctx, e); return alphas.length ? Math.max(...alphas) : 0; };
+  const b = 50000; e.born = b; e.leaving = false;
+  assert.ok(Math.abs(strongest(b + ARRIVE_MS / 2) - 0.5) < 0.02, 'half way in it is drawn at half strength'); assert.equal(strongest(b + ARRIVE_MS), 1); assert.equal(strongest(b + 20000), 1);
+  e.leaving = true; e.leaveAt = b + 100;
+  assert.equal(strongest(b + HOLD_MS), 1, 'its lead has gone but it is new: still at full strength'); assert.ok(Math.abs(strongest(b + HOLD_MS + LEAVE_MS / 2) - 0.5) < 0.02, 'then it fades evenly'); assert.ok(strongest(b + HOLD_MS + LEAVE_MS - 60) < 0.05, 'to nothing, not to a fifth');
+  w.t = leaveEnd(b, e.leaveAt) - 1; w.update(0); assert.ok(w.ents.has(e.id), 'it is still in the world a moment before it has faded');
+  w.t = leaveEnd(b, e.leaveAt); w.update(0); assert.ok(!w.ents.has(e.id), 'and is gone when it has');
+  // under reduced motion nothing fades: a buyer that is leaving is simply gone
+  const e2 = [...w.ents.values()].find((x) => x.type === 'lead' && !x.leaving); assert.ok(e2); w.reduced = () => true; e2.leaving = true; e2.leaveAt = w.t; w.update(0); assert.ok(!w.ents.has(e2.id), 'under reduced motion a leaving buyer goes at once');
+});
+
+test('a buyer\'s request bubble comes in a beat after the buyer and goes out in half a second when its lead goes: it does not pop on and off', async () => {
+  const { bubbleAlpha, BUBBLE_LAG_MS, BUBBLE_IN_MS, BUBBLE_OUT_MS } = await import('../js/world/common.js');
+  const b = 30000;
+  assert.equal(bubbleAlpha(0, null, 5000), 1, 'a buyer made before the first frame has its bubble'); assert.equal(bubbleAlpha(b, null, b), 0); assert.equal(bubbleAlpha(b, null, b + BUBBLE_LAG_MS), 0, 'the bubble waits a beat for its buyer');
+  assert.ok(Math.abs(bubbleAlpha(b, null, b + BUBBLE_LAG_MS + BUBBLE_IN_MS / 2) - 0.5) < 1e-9); assert.equal(bubbleAlpha(b, null, b + BUBBLE_LAG_MS + BUBBLE_IN_MS), 1); assert.equal(bubbleAlpha(b, null, b + 90000), 1);
+  assert.equal(bubbleAlpha(b, b + 60000, b + 60000), 1, 'the bubble starts to go when the lead does'); assert.ok(Math.abs(bubbleAlpha(b, b + 60000, b + 60000 + BUBBLE_OUT_MS / 2) - 0.5) < 1e-9); assert.equal(bubbleAlpha(b, b + 60000, b + 60000 + BUBBLE_OUT_MS), 0, 'and is gone in BUBBLE_OUT_MS');
+  assert.equal(bubbleAlpha(b, b + 100, b + 100), 0, 'a lead that goes before its bubble came in never shows one'); // (the buyer itself stands for HOLD_MS: leadAlpha)
+  let prev = 2; for (let t = b + 60000; t <= b + 60000 + BUBBLE_OUT_MS + 50; t += 20) { const a = bubbleAlpha(b, b + 60000, t); assert.ok(a <= prev + 1e-12, 'it only goes down once it is going'); prev = a; }
+  const g = newGame(3); openTo(g, 2); for (let i = 0; i < 4; i++) g._spawnLead(1, false, true);
+  const { w } = await world(g, { zone: 1, sel: new Set() }); w.focusZone(1, false); w.draw();
+  const e = [...w.ents.values()].find((x) => x.type === 'lead'); assert.ok(e && e.lead, 'a buyer with a lead');
+  const alphas = []; for (const m of ['fill', 'fillRect', 'stroke', 'drawImage']) w.ctx[m] = () => { alphas.push(w.ctx.globalAlpha); };
+  // (under reduced motion the world's own clock, env.t, is 0)
+  const bubble = (t, calm = false) => { w.t = t; w.vt = calm ? 0 : t; w.env.t = calm ? 0 : t; w.overlay.length = 0; w.drawEnt(w.ctx, e); const o = w.overlay.find((x) => x.k === 'bub'); if (!o) return 0; alphas.length = 0; w.ctx.globalAlpha = 1; o.draw(w.ctx, 100, 100, 1); w.ctx.globalAlpha = 1; return alphas.length ? Math.max(...alphas) : 0; };
+  e.born = b; e.leaving = false; e.leaveAt = undefined;
+  assert.equal(bubble(b + 100), 0, 'no bubble yet over a buyer that has just arrived'); assert.ok(Math.abs(bubble(b + BUBBLE_LAG_MS + BUBBLE_IN_MS / 2) - 0.5) < 0.03, 'half way in at half strength'); assert.equal(bubble(b + 5000), 1);
+  e.leaving = true; e.leaveAt = b + 60000;
+  assert.equal(bubble(b + 60000), 1, 'the lead has just gone: the bubble is still whole'); assert.ok(Math.abs(bubble(b + 60000 + BUBBLE_OUT_MS / 2) - 0.5) < 0.03, 'half a bubble a quarter second later (it used to be gone at once)'); assert.equal(bubble(b + 60000 + BUBBLE_OUT_MS + 10), 0, 'and none when it has gone');
+  assert.ok(!w.hits.some((h) => h.eid === e.id && !h.gone) || true, 'clicks are another matter'); w.hits.length = 0; w.t = b + 60000 + 100; w.drawEnt(w.ctx, e); assert.ok(!w.hits.some((h) => h.eid === e.id), 'a buyer whose lead has gone takes no click while its bubble fades');
+  e.leaving = false; e.leaveAt = undefined; w.reduced = () => true; assert.equal(bubble(b + 10, true), 1, 'under reduced motion nothing fades: the bubble is simply there'); e.leaving = true; e.leaveAt = b; assert.equal(bubble(b + 10, true), 0, 'and gone with its lead');
+});
+
 test('the quality governor ignores cold frames, steps symmetrically, recovers, and never thrashes the canvas', async () => {
   const g = newGame(3); openTo(g, 5);
   const { w } = await world(g, { zone: 2, sel: new Set() });
@@ -575,5 +628,24 @@ test('the quality governor ignores cold frames, steps symmetrically, recovers, a
     assert.ok(reallocs <= 2, 'with at most one or two reallocations, not one per frame: ' + reallocs);
     cost = 4; for (let i = 0; i < 120; i++) step();
     assert.equal(w.slow, 0, 'and it recovers when the load goes away'); assert.equal(w.dpr, 2, 'restoring full sharpness'); assert.equal(w.lite, false);
+  } finally { performance.now = realNow; window.devicePixelRatio = 1; w.stop(); }
+});
+
+test('the quality governor does not judge the frames that fill a cache: a slow load leaves the tier and the canvas density where they were, the same cost with nothing building is a slow machine', async () => {
+  const { builds } = await import('../js/world/gfx.js');
+  const g = newGame(3); openTo(g, 5);
+  const { w } = await world(g, { zone: 2, sel: new Set() });
+  window.devicePixelRatio = 2; w.resize(); assert.equal(w.dpr, 2);
+  let reallocs = 0, widthSet = w.cv.width; Object.defineProperty(w.cv, 'width', { get: () => widthSet, set: (v) => { if (v !== widthSet) reallocs++; widthSet = v; } });
+  const realNow = performance.now.bind(performance); let calls = 0, base = 0; const cost = 30;
+  performance.now = () => (calls++ % 2 === 0 ? (base += 40) : base + cost);
+  const realDraw = w.draw.bind(w); let building = true; w.draw = () => { if (building) builds.n++; return realDraw(); };
+  w.running = true; let ts = 1000; const step = () => { w.dirty = true; w.last = 0; w.frame(ts += 40); };
+  try {
+    for (let i = 0; i < 25; i++) step();
+    for (let i = 0; i < 150; i++) step();
+    assert.equal(w.slow, 0, 'frames that each filled a cache and cost 30 ms leave the tier alone: ' + w.slow); assert.equal(w.dpr, 2, 'and the canvas density'); assert.equal(reallocs, 0, 'and the canvas is never reallocated for them'); assert.equal(w.lite, false);
+    building = false; for (let i = 0; i < 80; i++) step();
+    assert.ok(w.slow >= 5 && w.lite, 'the same 30 ms with nothing building is a genuinely slow machine: ' + w.slow);
   } finally { performance.now = realNow; window.devicePixelRatio = 1; w.stop(); }
 });

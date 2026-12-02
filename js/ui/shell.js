@@ -1,7 +1,7 @@
 // The game screen, world first. The 2.5D world fills the window; over it sit the HUD, the mission tracker, a news ticker, a dock of icons and one drawer
 // at a time (docs/V2_DESIGN.md section 8). Everything a drawer needs is on `ctx`; drawers live in ./drawers/ and are listed in ./drawers/index.js.
 //
-// A drawer module default-exports { id, icon, label, visible(ctx), badge(ctx), html(ctx), acts(ctx) }:
+// A drawer module default-exports { id, label, visible(ctx), badge(ctx), html(ctx), acts(ctx) } (its picture, in the dock and in its header, is the glyph dock-<id> of js/art/g-ui.js):
 //   html(ctx)  -> the drawer body as an HTML string (pure; re-run on every refresh, never put state in the DOM)
 //   acts(ctx)  -> { actName(el, event) } delegated click/change/input handlers; prefix every name with the drawer id ("stock-sell")
 // ctx: S (session), g() (the Game), U (UI state), progress (quests/Codex), render(), toast(msg, level), say(result), queue(html, opts), confirmBox(...),
@@ -10,11 +10,13 @@
 // Layout is css/shell.css (its header draws the layers, the anchors and the layouts). This file's part of it: it measures the HUD, the dock, the ticker and the goal tracker and
 // publishes their heights as --hud-h, --dock-h, --tick-h and --trk-b on <html> (so everything anchored to them follows when they wrap), lets a phone's bottom sheet be dragged
 // shut, and keeps the render path cheap (attributes written only when they change, bars listed once per render and painted only when they move, no work for a hidden tab).
-import { ZONES, TOTAL_HOURS, CLIENTS } from '../config.js';
-import { $, $$, esc, setHTML, delegate, dlg, toast, announce, sfx, burst, reduced, settingsDialog, settings, applySettings } from './common.js';
-import { fitStuck } from './common.js'; // its own line: the shell's other helpers are imported above
+import { ZONES, TOTAL_HOURS, CLIENTS, DEFAULT_RELAY, SEC_PER_HOUR } from '../config.js';
+import { $, $$, esc, setHTML, delegate, dlg, toast, announce, sfx, burst, reduced, settingsDialog, settings, applySettings, relayOf } from './common.js';
+import { fitStuck, watchPress } from './common.js'; // its own line: the shell's other helpers are imported above
 import { kv } from '../session.js';
+import { stamp } from '../build.js';
 import { hudHTML, trackerHTML, tickerHTML } from './hud.js';
+import { gl } from './glyphs.js';
 import { DRAWERS } from './drawers/index.js';
 import { openDeal } from './deal.js';
 import { createWorldView } from './worldview.js';
@@ -72,13 +74,13 @@ export function mountGame(root, S, hooks) {
     const vis = visibleIds();
     return DRAWERS.filter((d) => vis.has(d.id)).map((d, i) => {
       const b = d.badge?.(ctx);
-      return `<button class="dk" data-anchor="dock-${d.id}" data-act="dock" data-d="${d.id}" data-fid="dk-${d.id}" aria-pressed="${U.drawer === d.id}" aria-keyshortcuts="${i + 1}"><span class="ic" aria-hidden="true">${d.icon}</span><span class="lb">${esc(d.label)}</span>${b ? `<span class="bd" aria-label="${esc(String(b))} waiting">${esc(String(b))}</span>` : ''}</button>`;
+      return `<button class="dk" data-anchor="dock-${d.id}" data-act="dock" data-d="${d.id}" data-fid="dk-${d.id}" aria-pressed="${U.drawer === d.id}" aria-keyshortcuts="${i + 1}"><span class="ic" aria-hidden="true">${gl('dock-' + d.id)}</span><span class="lb">${esc(d.label)}</span>${b ? `<span class="bd" aria-label="${esc(String(b))} waiting">${esc(String(b))}</span>` : ''}</button>`;
     }).join('');
   }
   function drawerHTML() {
     const d = drawerOf(U.drawer);
     if (!d) return '';
-    return `<header class="dh"><h2 tabindex="-1" id="dh-title"><span aria-hidden="true">${d.icon}</span> ${esc(d.label)}</h2><button class="ibtn" data-act="drawer-close" aria-label="Close ${esc(d.label)}">✕</button></header><div class="db" data-drawer="${d.id}">${d.html(ctx)}</div>`;
+    return `<header class="dh"><h2 tabindex="-1" id="dh-title">${gl('dock-' + d.id, 'gl-dh')} ${esc(d.label)}</h2><button class="ibtn" data-act="drawer-close" aria-label="Close ${esc(d.label)}">${gl('mark-cross', 'gl-sm')}</button></header><div class="db" data-drawer="${d.id}">${d.html(ctx)}</div>`;
   }
   function openDrawer(id, o = {}) {
     if (!drawerOf(id)) return;
@@ -91,8 +93,9 @@ export function mountGame(root, S, hooks) {
 
   function render() {
     if (dead || !g()) return;
+    S.setHere(U.zone, 'play'); // where this student is, for the room: said only when it changes (js/session.js)
     if (U.drawer && !visibleIds().has(U.drawer)) U.drawer = null;
-    const changed = [setHTML(el.hud, hudHTML(ctx)), setHTML(el.tracker, trackerHTML(ctx)), setHTML(el.ticker, tickerHTML(ctx)), setHTML(el.dock, dockHTML())].some(Boolean);
+    const changed = [setHTML(el.hud, hudHTML(ctx), HOLD), setHTML(el.tracker, trackerHTML(ctx), HOLD), setHTML(el.ticker, tickerHTML(ctx), HOLD), setHTML(el.dock, dockHTML(), HOLD)].some(Boolean);
     let redrawn = changed; // did any part of the page get new markup (and so new bar elements)?
     // Attributes are written only when they change: a tick that changes nothing must cost the page nothing (no style recalculation, no mutation records).
     const open = !!U.drawer, key = U.drawer || '', label = drawerOf(U.drawer)?.label || 'Panel';
@@ -102,7 +105,7 @@ export function mountGame(root, S, hooks) {
     const html = drawerHTML();
     if (el.drawer._html !== html) { // scrollTop is a layout read: take it only when the markup is really about to be replaced, and keep a refresh from throwing the reader back to the top
       const was = el.drawer.dataset.d === U.drawer ? el.drawer.querySelector('.db') : null, top = was ? was.scrollTop : 0;
-      if (setHTML(el.drawer, html)) { redrawn = true; if (top) { const db = el.drawer.querySelector('.db'); if (db) db.scrollTop = top; } }
+      if (setHTML(el.drawer, html, HOLD)) { redrawn = true; if (top) { const db = el.drawer.querySelector('.db'); if (db) db.scrollTop = top; } }
     }
     if (el.drawer.dataset.d !== key) el.drawer.dataset.d = key;
     wv?.update();
@@ -215,25 +218,26 @@ export function mountGame(root, S, hooks) {
   function say(r, good = 'good') { if (r.msg) toast(r.msg, r.ok ? good : 'bad', undefined, r.ok ? undefined : { refusal: true }); if (!r.ok && !r.msg) audio.play('ui.refuse'); return r; } // a refusal with words is heard as its bad toast (js/audio/wire.js); one with none has no toast to be heard through
 
   function breakdown(k) {
-    const game = g(), s = game.s, row = (a, b, c = '') => `<dt>${a}</dt><dd class="${c}">${b}</dd>`;
+    const game = g(), s = game.s, row = (a, b, c = '', tip = '') => `<dt${tip ? ` title="${esc(tip)}"` : ''}>${a}</dt><dd class="${c}">${b}</dd>`;
     let body = '';
     if (k === 'cash' || k === 'nw') {
-      const inv = game.invValue(), pip = s.pipes.reduce((a, p) => a + p.basis, 0), fly = s.pipes.reduce((a, p) => a + (p.inflight || 0), 0), set = s.settle.reduce((a, x) => a + x.amt, 0);
-      const esc2 = s.escrow.reduce((a, e) => a + (e.cash || 0) + e.assets.reduce((x, y) => x + game.val(y), 0), 0), tr = s.freight.reduce((a, f) => a + game.inTransit(f), 0); // the engine counts a crate on a truck at the lower of where it left and where it is going, so the dialog's rows add up to the net worth beside them
-      body = `<dl class="kv">${row('Cash on hand', money(s.cash))}${row('Inventory at fair value', money(inv))}${row('Assets in transit', money(tr))}${row('Manager capital (book)', money(pip))}${row('Capital in running cycles', money(fly))}${row('Settling sales', money(set))}${row('Held in escrow', money(esc2))}${row('Debt', '-' + money(game.debt()), 'red')}<div class="sep"></div>${row('Net worth', money(game.netWorth()), 'gold')}${row('Net worth peak', money(s.peak))}</dl><p class="small mute">Districts open as your net worth passes their gate. Stock decays and running cycles earn, so money that keeps moving beats money that sits.</p>`;
+      body = `<dl class="kv">${worthLines(game).map(([a, v, tip]) => row(a, money(v), v < 0 ? 'red' : '', tip)).join('')}<div class="sep"></div>${row('Net worth', money(game.netWorth()), 'gold')}${row('Net worth peak', money(s.peak))}</dl>${k === 'nw' ? '<p class="small mute">Districts open as net worth passes their gates.</p>' : ''}`;
     } else if (k === 'day') {
       const ev = s.events.filter((e) => e.warned);
-      body = `<dl class="kv">${row('Virtual day', `${game.day} of 90`)}${row('Virtual hour', s.hour + ' / ' + TOTAL_HOURS)}${row('Real time per virtual day', `${(168 / S.clock.speed).toFixed(0)} seconds at ${S.clock.speed}x`)}</dl><h3 class="gap">Known macro events</h3>${ev.length ? ev.map((e) => `<p class="small"><b>${esc(e.name)}</b>: ${e.start > s.hour ? 'in ' + Math.round((e.start - s.hour) / 24 * 10) / 10 + ' days' : 'started day ' + (Math.floor(e.start / 24) + 1)}</p>`).join('') : '<p class="small mute">No warnings yet. Capital Sourcing and the Market Research Suite buy earlier notice.</p>'}`;
+      body = `<dl class="kv">${row('Virtual day', `${game.day} of 90`)}${row('Virtual hour', s.hour + ' / ' + TOTAL_HOURS)}${row('Real time per virtual day', `${(24 * SEC_PER_HOUR / S.clock.speed).toFixed(0)} seconds at ${S.clock.speed}x`)}</dl><h3 class="gap">Known macro events</h3>${ev.length ? ev.map((e) => `<p class="small"><b>${esc(e.name)}</b>: ${e.start > s.hour ? 'in ' + Math.round((e.start - s.hour) / 24 * 10) / 10 + ' days' : 'started day ' + (Math.floor(e.start / 24) + 1)}</p>`).join('') : '<p class="small mute">No warnings yet. Capital Sourcing and the Market Research Suite give earlier notice.</p>'}`;
     }
-    dlg.open(`<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>${{ cash: 'Cash', nw: 'Net worth', day: 'Clock' }[k] || 'Numbers'}</h2>${body}`, { label: 'Breakdown' });
+    const title = { cash: 'Cash', nw: 'Net worth', day: 'Clock' }[k] || 'Numbers'; // the window is named by its heading: a screen reader says "Cash", not "Breakdown", for the window that is headed Cash
+    dlg.open(`<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>${title}</h2>${body}`, { label: title });
   }
   function menu() {
     const inRoom = !!S.roomInfo;
     dlg.open(`<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>Menu</h2><div class="grid g2">
-      <div class="card"><h3>Classroom room</h3>${inRoom ? `<p class="small">In room <b class="mono">${esc(S.roomInfo.code)}</b> via ${S.room.kind === 'relay' ? 'relay server' : 'this browser (other tabs)'}. The instructor's clock is in charge.</p><button class="btn sm ghost" data-act="leave">Leave room</button>`
-        : `<p class="small mute">Joining restarts your run on the instructor's shared clock.</p><label for="m-code">Room code</label><input id="m-code" maxlength="8" style="text-transform:uppercase" autocomplete="off"><label for="m-relay" class="gap">Relay server URL (optional)</label><input id="m-relay" placeholder="wss://your-relay.example" value="${esc(kv.get('relay') || '')}"><button class="btn sm gap" data-act="joinroom">Join</button>`}</div>
-      <div class="card"><h3>This run</h3><div class="grid"><button class="btn sm" data-act="debrief">Open debrief and reflection</button><button class="btn sm ghost" data-act="academy">Academy: replay a lesson</button><button class="btn sm ghost" data-act="settings">Display and sound</button><button class="btn sm ghost" data-act="savefile">Download my save</button><button class="btn sm danger" data-act="reset">Start over</button></div></div></div>
-      <p class="small mute gap">Privacy: your save lives only in this browser. Rooms share a pseudonymous Founder ID, your chosen alias and game numbers, never names or emails.</p>`, { label: 'Menu' });
+      <div class="card"><h3>Classroom</h3>${inRoom ? `<p class="small">In room <b class="mono">${esc(S.roomInfo.code)}</b> via ${S.room.kind === 'relay' ? 'the relay' : 'this browser (other tabs)'}. The instructor's clock is in charge.</p><button class="btn sm ghost" data-act="leave">Leave room</button>`
+        : `<p class="small mute">Joining restarts your run on the instructor's shared clock.</p><label for="m-code">Room code</label><input id="m-code" maxlength="8" style="text-transform:uppercase" autocomplete="off"><details class="gap"><summary class="small">Relay (only if your instructor gave one)</summary><label for="m-relay" class="gap">Relay URL</label><input id="m-relay" placeholder="wss://relay.example.edu" value="${esc(kv.get('relay') || DEFAULT_RELAY)}"></details><button class="btn sm gap" data-act="joinroom">Join</button>`}</div>
+      <div class="card"><h3>This run</h3><div class="grid"><button class="btn sm" data-act="debrief">Debrief</button><button class="btn sm ghost" data-act="academy">Replay a lesson</button><button class="btn sm ghost" data-act="settings">Display and sound</button><button class="btn sm ghost" data-act="savefile">Download my save</button><button class="btn sm danger" data-act="reset">Start over</button></div></div></div>
+      <p class="small mute gap">Privacy: your save lives only in this browser. Rooms share a pseudonymous Founder ID, your chosen alias and game numbers, never names or emails.</p>
+      <p class="tiny mute" id="m-build" aria-live="polite"></p>`, { label: 'Menu' });
+    stamp($('#m-build', dlg.el)); // which build this browser runs, and whether a later one is live (js/build.js)
   }
 
   // ---- base actions (drawers add their own, see the header comment)
@@ -250,8 +254,9 @@ export function mountGame(root, S, hooks) {
       render();
     },
     speed(b) { S.setSpeed(+b.value); },
-    help() { dlg.open(`<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>How to play</h2><ol class="small"><li>Click a <b>buyer</b> in the world to sell something to them, or a <b>booth</b> to buy a lot. Every deal can be played (Read, Pitch, Close) or auto-played with <b>Quick</b>.</li><li>Your <b>Goal</b> card tells you what to do next. The <b>Codex</b> explains why things work.</li><li>Net worth opens new districts. Each one has a signature rule and teaches one idea.</li><li>Press <b>1</b> to <b>7</b> to open the panels, <b>Esc</b> to close them.</li><li>Press <b>M</b> to mute or unmute sound.</li></ol>`, { label: 'Help' }); },
+    help() { dlg.open(`<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>How to play</h2><ol class="small"><li>Click a <b>buyer</b> to sell, or a <b>booth</b> to buy. Play each deal (Read, Pitch, Close) or press <b>Quick</b>.</li><li>The <b>Goal</b> card says what to do next. The <b>Codex</b> says why it works.</li><li>Net worth opens districts. Each has a rule of its own.</li><li>Press <b>1</b> to <b>7</b> to open the panels, <b>Esc</b> to close them, <b>M</b> to mute.</li><li><b>Tab</b> moves, <b>Enter</b> or <b>Space</b> presses.</li></ol>`, { label: 'Help' }); },
     settings() { settingsDialog(() => render()); },
+    roster() { import('./roster.js').then((m) => { if (!dead) m.openRoster(ctx); }, () => toast('The list of classmates could not load. Check the connection and try again.', 'bad')); }, // the Room chip (a student in a relay room): the list is a file of its own, fetched the first time
     menu,
     breakdown(b) { breakdown(b.dataset.k); },
     'confirm-go'() { const fn = U.confirm; U.confirm = null; dlg.close(); fn?.(); render(); },
@@ -260,12 +265,13 @@ export function mountGame(root, S, hooks) {
     academy() { dlg.close(); hooks.onAcademy?.(); },
     leave() { S.leaveRoom(); dlg.close(); toast('Left the room. You keep your solo run.', 'info'); render(); },
     joinroom() {
-      const code = ($('#m-code', dlg.el).value || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), relay = $('#m-relay', dlg.el).value.trim();
+      const code = ($('#m-code', dlg.el).value || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), relay = relayOf($('#m-relay', dlg.el).value);
       if (code.length < 3) { toast('Enter the room code from your instructor.', 'warn'); return; }
+      if (relay === null) { const f = $('#m-relay', dlg.el).closest('details'); if (f) f.open = true; return; } // the field the toast names is shown
       kv.set('relay', relay); dlg.close(); hooks.onJoin({ code, relay });
     },
     savefile() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(g().s)], { type: 'application/json' })); a.download = `paperclip-save-${g().s.pid}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); },
-    reset() { confirmBox('Start over?', '<p>This deletes your current run from this browser. Your instructor still sees your last published numbers until you join again.</p>', 'Delete and restart', () => hooks.onReset(), true); },
+    reset() { confirmBox('Start over?', '<p>This deletes your current run from this browser. Your instructor keeps the last numbers you published.</p>', 'Delete and restart', () => hooks.onReset(), true); },
   };
   const acts = { ...base };
   for (const d of DRAWERS) Object.assign(acts, d.acts?.(ctx) || {});
@@ -302,6 +308,7 @@ export function mountGame(root, S, hooks) {
       progress.onEvent(evt);
       cues?.event(evt);
       ctx.emit(evt);
+      S.reportEvent(evt); // the few events that are news for the instructor (a district opened, a shock, a milestone...) go to its feed; the session decides which
       if (evt.type === 'level') { sfx.level(); burst({ power: 1.2 }); } // the words are the engine's own note (Level N: a skill point, or the XP a mastered founder gets instead), which the news feed already toasts
     };
   }
@@ -314,6 +321,9 @@ export function mountGame(root, S, hooks) {
   wv.mount(el.world);
   cues = createCues(ctx, { settings, save: applySettings, announce, toast, supported: () => audio.supported });
   unwire = wireAudio(ctx, { settings, save: applySettings, announce, toast }); // the sound layer (js/audio/wire.js): the engine's events, the session's notes and this shell's `ui` events become sounds
+
+  // The panels are not redrawn under a press (common.js, watchPress; HOLD asks setHTML for it); what was held back is drawn when the press is over, whether or not a tick comes (the clock may be stopped).
+  const HOLD = { press: true }, unwatchPress = watchPress(document, window, () => { if (!dead) render(); });
 
   // ---- session events
   const off = S.on((type, data) => {
@@ -329,13 +339,14 @@ export function mountGame(root, S, hooks) {
     if (type === 'offer') cues?.session('offer', data);
     if (type === 'rewound') { attachGame(); cues?.session('rewound'); toast('Your instructor rewound the simulation.', 'warn'); }
   });
+  const refusal = S.roomRefusal?.(); if (refusal) toast(refusal, 'bad', 9000); // the room was refused while the player was still on the draft: the note went by before this screen was here
   const over = setInterval(() => {
     const s = S.game?.s;
-    if (s?.over && !U.overShown) { U.overShown = true; queue(`<h2 tabindex="-1" autofocus>The simulation is complete</h2><p>Your final Economic Efficiency Index is <b class="gold">${S.game.eei().toFixed(2)}</b>. Open the debrief to review your decisions and prepare your reflection.</p><div class="row"><button class="btn big" data-act="debrief" autofocus>Open debrief</button><button class="btn ghost" data-close>Keep looking around</button></div>`, { label: 'Complete', sound: 'level' }); }
+    if (s?.over && !U.overShown) { U.overShown = true; queue(`<h2 tabindex="-1" autofocus>Day 90: the run is complete</h2><p>Your Economic Efficiency Index is <b class="gold">${S.game.eei().toFixed(2)}</b>.</p><div class="row"><button class="btn big" data-act="debrief" autofocus>Open the debrief</button><button class="btn ghost" data-close>Stay in the world</button></div>`, { label: 'Complete', sound: 'level' }); }
   }, 1500);
 
   function destroy() {
-    dead = true; off(); clearInterval(over); clearTimeout(barT); sizer?.disconnect();
+    dead = true; off(); unwatchPress(); clearInterval(over); clearTimeout(barT); sizer?.disconnect();
     try { unwire?.(); } catch { /* the sound layer is already gone */ } unwire = null; cues?.destroy(); cues = null;
     document.removeEventListener('keydown', keydown); document.removeEventListener('visibilitychange', wake);
     for (const k in anchors) docEl.style.removeProperty('--' + k); // the next screen falls back to the stylesheet's values
@@ -347,6 +358,25 @@ export function mountGame(root, S, hooks) {
   return { render, destroy, ctx };
 }
 
+/** What Game.netWorth() adds up, one line each: [label, value, what it is]. */
+export function worthRows(game) {
+  const s = game.s, sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
+  return [
+    ['Cash on hand', s.cash],
+    ['Stock at fair value', game.invValue()],
+    ['Crates in transit', sum(s.freight, (f) => game.inTransit(f)), 'Crates on trucks, at the lower of where they left and where they are going.'],
+    ['Managers at cost', sum(s.pipes, (p) => p.basis), 'What you paid for your managers, upgrades included.'],
+    ['Capital at work', sum(s.pipes, (p) => p.inflight || 0), 'Cash your managers have out on a cycle. It comes back plus the profit, or minus the loss.'],
+    ['Settling sales', sum(s.settle, (x) => x.amt), 'Sales whose cash has not landed yet.'],
+    ['Held in escrow', sum(s.escrow, (e) => (e.cash || 0) + sum(e.assets, (a) => game.val(a))), 'Cash and crates held for a swap you proposed.'],
+    ['Debt', -game.debt()],
+    ['Royalties owed', -game.royaltyOwed(), 'Royalty streams you promised to pay, counted as a debt.'],
+  ];
+}
+
+/** The lines the Cash and Net worth windows show: all of them while they are not zero, and the first two always. */
+export const worthLines = (game) => worthRows(game).filter(([, v], i) => i < 2 || Math.abs(v) >= 0.005);
+
 export function alertHTML(a) {
-  return `<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>${esc(a.name)}</h2><p class="mono small gold">${esc(a.code || '')}</p><p>${esc(a.readout || '')}</p>${(a.vars || []).length ? `<ul class="small">${a.vars.map((v) => `<li>${esc(v)}</li>`).join('')}</ul>` : ''}<p class="small mute">${esc(a.enforcement || '')}</p>`;
+  return `<button class="btn ghost sm x" data-close>Close</button><h2 tabindex="-1" autofocus>${esc(a.name)}</h2><p>${esc(a.readout || '')}</p>${(a.vars || []).length ? `<ul class="small">${a.vars.map((v) => `<li>${esc(v)}</li>`).join('')}</ul>` : ''}<p class="small mute">${esc(a.enforcement || '')}</p>`;
 }

@@ -1,6 +1,6 @@
 # Paperclip Capitalist
 
-A free browser game for university entrepreneurship courses. You start with **one paperclip and $0** and trade your way up through sixteen districts over a virtual **90-day** run, learning asset valuation and arbitrage, working capital, customer acquisition cost against lifetime value, negotiation and macro risk by doing them. A class shares one economy, so the obvious deal gets crowded and the Creativity Engine punishes the herd.
+A browser game for university entrepreneurship courses. You start with **one paperclip and $0** and trade your way up through sixteen districts over a virtual **90-day** run, learning asset valuation and arbitrage, working capital, customer acquisition cost against lifetime value, negotiation and macro risk by doing them. A class shares one economy, so the obvious deal gets crowded and the Creativity Engine punishes the herd.
 
 Play it at **https://imaidan808.github.io/Paperclip-Capitalist/**. It is a folder of static files that runs entirely in the browser: no build step, no dependencies, no accounts, no tracking.
 
@@ -9,7 +9,7 @@ Play it at **https://imaidan808.github.io/Paperclip-Capitalist/**. It is a folde
 - **Twelve Backgrounds, and you draft two.** Each has a real-world basis, a real strength and a real cost (Well-Connected, Business-School Grad, Licensed Tradesperson, Immigrant Hustler, Veteran, Legacy Heir, Creator, Side-Hustler, Small-Town Roots, Digital Native, Second-Chance Hustler, Seasoned Pro). They are the only difference between founders.
 - **A living 2.5D world.** An isometric island of sixteen districts, from the Scrap Yard to the Global Exchange, joined by roads, bridges and a ferry. Buyers walk in with their offers over their heads, pallets and crates are objects, every pipeline is a building that grows, freight is a truck, the virtual hour sets the light, and a credit crunch brings rain. A dock of seven icons opens the drawers (Stock, Market, Crew, Bank, Travel, Codex, Quests). Everything in the world is also in a keyboard-accessible list.
 - **Five skill games in the Deal Room.** Inspect a lot before you buy it, choose your pitch angles, haggle, bid at an auction and repair with a precision dial. Each has a **Quick** option (it plays at average skill), and the Deal Room has an **Assist** switch that adds advice and widens the margins, so nobody is shut out and time is never forced.
-- **The Academy.** Ten short guided missions in the real interface against the real engine. Each ends with why it worked, a teach-back question and a Codex entry. Ungraded.
+- **The Academy.** Ten short missions, played first and explained after, in the real interface against the real engine. Each ends with a result (the idea in one line, the formula and a worked example one tap away), a question and a Codex entry. Ungraded.
 - **Shocks and a class.** Scheduled shocks (a demand surge on day 15, a credit crunch on day 45, a tariff lock on day 75), loans, margin calls, audits, managers, client tiers, peer swaps with a classmate, and an instructor dashboard with a gradebook and a debrief for a reflection paper.
 
 ## Three promises
@@ -74,7 +74,7 @@ The page has the usual launch tags: a title and description, a canonical address
 |---|---|---|
 | Solo | none | Practice. Simulated rivals fill the leaderboard; a Practice Partner trades with you |
 | Same browser | Instructor creates a room and presses **Copy student link**; each student opens that link (or the title screen and the room code) in their own tab of the same browser. Each tab is its own founder, with its own Founder ID and saved run (no `?slot=` needed) | Demos, a shared lab machine, development |
-| Relay | `cd server && npm install && npm start`, deploy anywhere that serves WebSockets (Render, Fly, a campus VM) behind TLS, then enter `wss://your-relay` when creating or joining a room, or add `&relay=...` to the student link | A real class on many devices |
+| Relay | `cd server && npm install && npm start`, deploy anywhere that serves WebSockets (Render, Fly, a campus VM) behind TLS, then enter `wss://your-relay` when creating or joining a room, or add `&relay=...` to the student link; **[docs/HOSTING.md](docs/HOSTING.md)** puts it on the no-cost plan of a hosting service in ten minutes (`render.yaml`, `Dockerfile`) and says what to expect | A real class on many devices |
 
 A room between tabs of one browser: the first time a tab begins as a student in a room with no relay it becomes a founder of its own, with a new Founder ID, alias and saved run kept under its own slot (`pc.<name>.t-xxxxxxxx` in `localStorage`; the slot's name is kept in the tab's `sessionStorage`). Refresh a tab and it is the same student; close it and open a new tab and it is a new student, and the old one stays in the dashboard's roster as away. The settings, the Academy's progress and the instructor's room stay the browser's, and a solo run saved in the browser is never touched. A page with `?slot=name` in its address keeps everything in that slot as before, and a room with a relay keeps the browser's own Founder ID. Another browser, a private window or another computer cannot hear a same-browser room: that needs the relay. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ("A tab is a founder") has the details.
 
@@ -104,7 +104,7 @@ js/               config.js (every economy number), engine.js (the simulation, n
                   ui/ (the screens and drawers)
 server/           relay.mjs (the optional classroom relay) and static.mjs (the local file server)
 dev/              world-harness.html and .js, the 2.5D world on its own, and sounds.html, the sound audition page (developer pages, never published)
-scripts/          stage.mjs and preload.mjs (the Pages artifact), cdp.mjs, boot.mjs, shots.mjs and perf.mjs (headless Chrome drivers)
+scripts/          stage.mjs and preload.mjs (the Pages artifact), cdp.mjs, boot.mjs, shots.mjs, perf.mjs and perf-load.mjs (headless Chrome drivers)
 tests/            the suite, and the bot and harness scripts (bot.mjs, calibrate.mjs, balance.mjs, tune.mjs)
 docs/             FACULTY_KIT.md, ARCHITECTURE.md, COMPLIANCE.md, BALANCE.md, V2_DESIGN.md, AUDIO.md
 .github/workflows/pages.yml
@@ -117,8 +117,12 @@ docs/             FACULTY_KIT.md, ARCHITECTURE.md, COMPLIANCE.md, BALANCE.md, V2
 ## Privacy
 
 - **What the browser keeps.** A run, its settings, the Academy's progress and, for an instructor, the room's code and recovery code are saved in the browser's own storage (`localStorage` keys that start with `pc.`). A student tab in a room between the tabs of one browser also keeps the name of its own slot in the tab's `sessionStorage` (one entry, `pc.tab`, gone when the tab closes). Nothing else is stored and there are no cookies. "Start over" in the menu deletes the current run; the Founder ID, alias, identity key, settings, Academy progress and debrief notes stay until the site's data is cleared in the browser, which deletes it all.
-- **What leaves the browser.** Nothing, unless a student joins a classroom room. Rooms between tabs of one browser use `BroadcastChannel` and never leave it. A room on many devices uses the instructor's relay and shares a random Founder ID, the alias the student chose and game numbers (net worth, skills, niche counts, shock log, public stock, swap messages). No names, emails or accounts.
+- **What leaves the browser.** Nothing, unless a student joins a classroom room. Rooms between tabs of one browser use `BroadcastChannel` and never leave it. A room on many devices uses the instructor's relay and shares a random Founder ID, the alias the student chose and game numbers (net worth, skills, niche counts, shock log, public stock, swap messages), and where each student is (a district number and a word: playing, in the Academy, in the Debrief or away), which the browsers in the room receive (a relay that carries the instructor's switch holds back what the switch says to hold back) and which the game shows to classmates as the alias, the name of the district and here, in the Academy, in the Debrief or away (the instructor can switch it to who is here, or to no list and no figures; the Market's Exchange and the Debrief standings still list classmates), and a short line to the instructor alone when something happens (a district opened, a swap, a shock, a milestone, insolvency, an exit). No names, emails or accounts.
 - **No third parties.** No analytics script, no font or script from another host, no tracking pixel; the staged page is checked to make no request outside itself.
 - **The gradebook** is a CSV of Founder IDs and aliases that the instructor downloads. Map it to a roster in your LMS.
 
-[docs/COMPLIANCE.md](docs/COMPLIANCE.md) says exactly what is and is not implemented. MIT licensed.
+[docs/COMPLIANCE.md](docs/COMPLIANCE.md) says exactly what is and is not implemented.
+
+## License
+
+Copyright (c) 2026 Aidan H. Naylor. All rights reserved. The source is published so that it can be read, and [LICENSE](LICENSE) grants no right to copy, modify, host or redistribute it without the author's written permission. The steps above for running, testing and hosting the game are for the author and for anyone the author has given that permission.

@@ -28,7 +28,7 @@ export async function browser() {
   return shared;
 }
 
-export const until = async (p, expr, what, ms = 45000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { try { last = await p.eval(expr); if (last) return last; } catch { /* between screens */ } await p.sleep(100); } assert.fail(`timed out waiting for ${what} (last: ${JSON.stringify(last)})`); };
+export const until = async (p, expr, what, ms = 45000) => { const end = Date.now() + ms; let last, err; while (Date.now() < end) { try { last = await p.eval(expr); if (last) return last; } catch (e) { err = e.message; if (/DevTools socket/.test(err)) assert.fail(`waiting for ${what}: ${err}`); /* else: between screens */ } await p.sleep(100); } assert.fail(`timed out waiting for ${what} (last: ${JSON.stringify(last)}${err ? '; last error: ' + err.slice(0, 200) : ''})`); };
 const IDS = ['m01', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10'];
 export async function lessonPage(b, lesson, { w, h, dsf, mobile, touch }) {
   const slot = `rr${lesson}${Date.now() % 1e6}`, p = await b.open(b.chrome, `${b.base}/?slot=${slot}`, { w, h, dsf, mobile });
@@ -44,7 +44,7 @@ export async function lessonPage(b, lesson, { w, h, dsf, mobile, touch }) {
 }
 export const atStep = (p, n) => until(p, `/STEP ${n} OF/i.test((document.querySelector('.ac-coach .ac-eyebrow')||{}).innerText||'') || !!document.querySelector('.ac-sheet')`, `lesson step ${n}`);
 /** Moves the clock the Academy reads 30 seconds on: the hint is due. */
-export const hint = async (p) => { await p.eval(`window.__skew += 30000`); await until(p, `!!document.querySelector('.ac-coach .ac-hint, .ac-coach.handle .ac-grab')`, 'the hint'); await p.sleep(500); };
+export const hint = async (p) => { await p.eval(`window.__skew += 30000`); await until(p, `!!document.querySelector('.ac-coach .ac-hint, .ac-coach.handle .ac-grab')`, 'the hint'); await until(p, `(()=>{ const c=document.querySelector('.ac-coach'); return !c || !c.classList.contains('handle') || /hint/i.test(c.querySelector('.ac-grab')?.getAttribute('aria-label') || '') })()`, 'the tab to say it has a hint', 8000).catch(() => {}); await p.sleep(500); };
 
 /** The first control matching `sel` (and `re`, against its name) that can be seen and is not the card's own, as an expression for the page. */
 const FIND = (sel, re, nth = 0) => `(()=>{ const d=document.querySelector('dialog#dlg'), root=d.open?d:document; const all=[...root.querySelectorAll(${JSON.stringify(sel)})].filter(e=>{const r=e.getBoundingClientRect(); return r.width>0&&r.height>0&&!e.closest('.ac-coach')}).filter(e=>new RegExp(${JSON.stringify(re)},'i').test((e.getAttribute('aria-label')||e.textContent).trim())); return all[${nth}]||null })()`;

@@ -3,7 +3,7 @@
 // (skipped where there is no Chrome, as every Chrome-driven check of this repository is: PC_NO_BROWSER=1 skips it too).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, readdirSync, statSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as netServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
@@ -24,7 +24,8 @@ const exists = (p) => existsSync(join(ROOT, p));
 const temps = [];
 const tmp = (label = 'pc-site-') => { const d = mkdtempSync(join(tmpdir(), label)); temps.push(d); return d; };
 after(() => { for (const d of temps) rmSync(d, { recursive: true, force: true }); });
-const walkDir = (dir, base = dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walkDir(p, base) : [p.slice(base.length + 1).split(sep).join('/')]; });
+// lstat, not stat: a symlink is listed as a file and never followed, so a dangling one (a git worktree under .claude/worktrees whose node_modules link points at a folder that is gone) cannot throw ENOTDIR and fail a test that is about the site.
+const walkDir = (dir, base = dir) => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return lstatSync(p).isDirectory() ? walkDir(p, base) : [p.slice(base.length + 1).split(sep).join('/')]; });
 const TODAY = new Date().toISOString().slice(0, 10);
 
 // ====================================================================================================================================
@@ -58,6 +59,12 @@ test('the scanner reads import() with a string, finds a template with a hole as 
   assert.deepEqual(s.unreadable, []);
   assert.equal(scanImports('const x = import(somewhere);').unreadable.length, 1);
   assert.equal(scanImports("const x = import('./a.js' + b);").unreadable.length, 1);
+});
+
+test('the scanner finds the script a Worker is made from (new URL(\'./x.js\', import.meta.url)), and nothing else that is spelled like it', () => {
+  const s = scanImports("const w = new Worker(new URL('./work.js', import.meta.url), { type: 'module' }); const v = new Worker(new URL(\"../v.mjs\",\n import.meta.url));");
+  assert.deepEqual(s.dynamics, ['./work.js', '../v.mjs']); assert.deepEqual(s.statics, []); assert.deepEqual(s.unreadable, []);
+  assert.deepEqual(scanImports("const a = new URL('./pic.png', import.meta.url); const b = new URL('./x.js', base); const c = new URL(path, import.meta.url); const d = x.URL('./y.js', import.meta.url);").dynamics, [], 'an asset, another base, no literal, a method');
 });
 
 test('the scanner skips comments, strings, templates and regular expressions, and what only looks like an import', () => {
@@ -118,6 +125,8 @@ test('the real app: every module main.js reaches exists, the later screens are i
   for (const m of ['js/ui/shell.js', 'js/ui/academy.js', 'js/ui/instructor.js', 'js/ui/debrief.js', 'js/world/world.js', 'js/deal.js']) assert.ok(g.dynamic.includes(m) && !g.static.includes(m), `${m} is loaded when a screen opens, not before the first one`);
   assert.ok(g.dynamic.includes('js/play/haggle.js') && g.dynamic.includes('js/play/auction.js') && g.edges['js/deal.js'].statics.includes('js/play/haggle.js') && g.edges['js/ui/academy.js'].statics.includes('js/meta/academy.js'), 'the Deal Room\'s games are deal.js\'s static imports and the lessons the Academy\'s (tests/finish-repair.test.mjs V5): nothing waits on an import() while it evaluates');
   const all = walkDir(join(ROOT, 'js')).filter((f) => f.endsWith('.js')).map((f) => 'js/' + f);
+  // The glyph kit (js/art/) is wired in: the screens import the core and the sets through js/ui/glyphs.js, the world imports the painter. Every set is in the graph: js/ui/glyphs.js imports the five of them (the exemplars, g-sample.js, went with part 4).
+  for (const f of ['js/art/glyph.js', 'js/art/paint.js', 'js/art/g-ui.js', 'js/art/g-codex.js', 'js/art/g-deal.js', 'js/art/g-places.js', 'js/art/g-goods.js', 'js/ui/glyphs.js']) assert.ok(g.modules.includes(f), `${f} is a module of the app`);
   assert.deepEqual(all.filter((f) => !g.modules.includes(f)), ['js/meta/ids.js'], 'a module nothing imports is either dead or the tests\' alone: say which in this list'); // (the audition page's helper, audition.js, was the second until the sixth round: it is dev/audition.js now, beside the one page that uses it, and is not in js/ at all)
   assert.ok(!/js\/meta\/ids\.js/.test(Object.values(g.edges).flatMap((e) => [...e.statics, ...e.dynamics]).join(' ')));
 });
@@ -146,13 +155,13 @@ test('the staged site holds the page, the four small files, assets, the linked s
   const js = files.filter((f) => f.startsWith('js/')), css = files.filter((f) => f.startsWith('css/')), assets = files.filter((f) => f.startsWith('assets/'));
   assert.deepEqual(js.sort(), walk().modules.slice().sort(), 'js/ is the module graph, exactly');
   assert.deepEqual(css.sort(), stylesheetsOf(read('index.html')).sort(), 'css/ is what index.html links, exactly');
-  assert.deepEqual(assets.sort(), ['assets/apple-touch-icon.png', 'assets/favicon.svg', 'assets/share.png']);
+  assert.deepEqual(assets.sort(), ['assets/apple-touch-icon.png', 'assets/build.json', 'assets/favicon.svg', 'assets/share.png']); // build.json is made here: the stamp of this deploy (tests/build-stamp.test.mjs)
   assert.equal(files.length, js.length + css.length + assets.length + TOP_FILES.length);
   for (const never of ['tests', 'server', 'docs', 'scripts', 'dev', '.git', '.github', 'package.json', 'README.md', '.nojekyll', 'node_modules']) assert.ok(!existsSync(join(r.out, never)), never + ' is not published');
   assert.ok(!files.some((f) => /(^|\/)\./.test(f) || f.endsWith('.map') || f.startsWith('assets/src/')), 'no hidden file, no source map, no scene source');
   for (const f of files) if (/\.(js|css|html)$/.test(f)) assert.ok(!/sourceMappingURL/.test(readFileSync(join(r.out, f), 'utf8')), f + ' names no source map');
-  // every file is the source file byte for byte, except the two that are made: the page (preload lines) and the sitemap (the date)
-  for (const f of files.filter((f) => !['index.html', 'sitemap.xml'].includes(f))) assert.ok(readFileSync(join(r.out, f)).equals(readFileSync(join(ROOT, f))), f);
+  // every file is the source file byte for byte, except the four that are made: the page (preload lines), the sitemap (the date), and the build stamp (js/build.js with the commit written in, assets/build.json)
+  for (const f of files.filter((f) => !['index.html', 'sitemap.xml', 'js/build.js', 'assets/build.json'].includes(f))) assert.ok(readFileSync(join(r.out, f)).equals(readFileSync(join(ROOT, f))), f);
 });
 
 test('the staged page preloads the static graph, in graph order, lists the later modules apart, and the source page has none', () => {
@@ -411,6 +420,10 @@ test('the Pages workflow is valid YAML that runs the tests, stages the site with
   assert.deepEqual(wf.permissions, { contents: 'read', pages: 'write', 'id-token': 'write' });
   assert.deepEqual(Object.keys(wf.jobs), ['test', 'deploy']);
   assert.equal(wf.jobs.deploy.needs, 'test');
+  // a manual run can publish without the tests (Actions, Run workflow, skip_tests ticked), for a build the tests have passed on the author's machine while a runner-only failure is being fixed; the switch is off by default and a push to main never skips them
+  const sk = wf.on.workflow_dispatch.inputs.skip_tests; assert.equal(sk.type, 'boolean'); assert.ok(sk.default === false || sk.default === 'false', 'off by default');
+  assert.match(wf.jobs.test.if, /!inputs\.skip_tests/, 'the test job is skipped only by the switch');
+  assert.match(wf.jobs.deploy.if, /needs\.test\.result == 'success'/, 'a push publishes when the tests passed'); assert.match(wf.jobs.deploy.if, /needs\.test\.result == 'skipped' && inputs\.skip_tests/, 'and a test job that was skipped publishes only when the switch asked for it');
   for (const [name, job] of Object.entries(wf.jobs)) { assert.ok(job['runs-on'], name + ' runs on something'); for (const s of job.steps) assert.ok(s.uses || s.run, 'a step does something'); }
   // the actions keep the versions the workflow was written with
   const uses = Object.values(wf.jobs).flatMap((j) => j.steps.map((s) => s.uses).filter(Boolean));
@@ -512,7 +525,16 @@ test('index.html: icons. The inline favicon stays, the file icons are the same m
   assert.equal(read('404.html').match(/<link rel="icon" href="(data:[^"]+)"/)[1], inline, 'the 404 page wears the same icon, inline');
 });
 
-test('index.html: JSON-LD is valid, describes a free educational web application, and says what the code says', () => {
+test('the public copy does not advertise the game as free for everyone: it is sold to universities, and free only for the students and classes of one that has it', () => {
+  // index.html (meta, Open Graph, Twitter, JSON-LD, the page a crawler reads), 404.html, README.md and llms.txt are what a stranger reads first
+  for (const f of ['index.html', '404.html', 'README.md', 'llms.txt']) {
+    const text = read(f);
+    assert.doesNotMatch(text, /\bfree\b/i, `${f} calls the game free`);
+    assert.doesNotMatch(text, /isAccessibleForFree|"price"\s*:/, `${f} states a price`);
+  }
+});
+
+test('index.html: JSON-LD is valid, describes an educational web application (and does not offer it for free), and says what the code says', () => {
   const html = read('index.html');
   const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
   assert.equal(blocks.length, 1);
@@ -520,8 +542,8 @@ test('index.html: JSON-LD is valid, describes a free educational web application
   assert.equal(ld['@context'], 'https://schema.org'); assert.equal(ld['@type'], 'WebApplication');
   assert.equal(ld.name, 'Paperclip Capitalist'); assert.equal(ld.url, SITE_URL); assert.equal(ld['@id'], SITE_URL + '#app');
   assert.equal(ld.applicationCategory, 'EducationalApplication');
-  assert.ok(ld.operatingSystem && ld.browserRequirements && ld.inLanguage === 'en-US' && ld.isAccessibleForFree === true);
-  assert.deepEqual(ld.offers, { '@type': 'Offer', price: '0', priceCurrency: 'USD' });
+  assert.ok(ld.operatingSystem && ld.browserRequirements && ld.inLanguage === 'en-US');
+  assert.ok(!('isAccessibleForFree' in ld) && !('offers' in ld), 'the page does not say what it costs: it is sold to universities, and free only for the students and classes of one that has it');
   assert.equal(ld.audience['@type'], 'EducationalAudience'); assert.ok(ld.audience.educationalRole && ld.audience.audienceType);
   assert.equal(ld.image, SITE_URL + 'assets/share.png');
   assert.equal(ld.description.length > 80, true);
@@ -800,7 +822,7 @@ test('the staged site, served as Pages serves it, boots in Chrome: no console er
     await until(p, `(() => { const b=[...document.querySelectorAll('button')].find(b=>/Academy/.test(b.textContent)); b && b.click(); return !!b; })()`, 'the Academy button');
     await until(p, `document.title.startsWith('Academy')`, 'the Academy screen');
     assert.match(await p.eval(`document.querySelector('#app').innerText`), /LESSON 1 OF 10/);
-    await until(p, `(() => { const b=[...document.querySelectorAll('button')].find(b=>/Start the lesson/.test(b.textContent)); b && b.click(); return !!b; })()`, 'Start the lesson');
+    await until(p, `(() => { const b=[...document.querySelectorAll('button')].find(b=>/^Begin$/.test(b.textContent.trim())); b && b.click(); return !!b; })()`, 'Begin');
     await until(p, `!!document.querySelector('.ac-coach') && !!document.querySelector('canvas')`, 'the lesson\'s coach card over the world');
     // 3. a game starts: the draft, two Backgrounds, Begin, the world
     await p.eval(`localStorage.setItem('pc.academyDone.run1', 'true')`);
@@ -813,6 +835,10 @@ test('the staged site, served as Pages serves it, boots in Chrome: no console er
     await until(p, `document.title === 'The world | Paperclip Capitalist' && !!document.querySelector('canvas') && document.querySelector('[data-anchor="dock-stock"]')`, 'the world and its dock', 30000);
     await p.sleep(1500);
     assert.equal(await p.eval(`document.querySelectorAll('[data-anchor^="dock-"]').length > 0`), true);
+    // 3a. the ground's whole chunk is made by workers (js/world/basework.js): a script path that breaks (the stager once left it out of the site) falls back to the main thread without a word and the ground only gets slower, so the staged site must really have run them, and the main thread must have spent next to nothing on a chunk
+    const wk = await until(p, `(() => { const w = window.pc && pc.world, c = w && w.gcWorker; return c && c.live && c.stats.got > 0 && w.gc.stats.baked > 4 ? JSON.stringify({ posted: c.stats.posted, got: c.stats.got, up: c.ws.filter((s) => s.up).length, baked: w.gc.stats.baked, ms: Math.round(w.gc.stats.ms * 10) / 10 }) : ''; })()`, 'the workers\' first chunks', 20000);
+    const k = JSON.parse(wk); assert.ok(k.got > 0 && k.up > 0, 'the workers made chunks: ' + wk);
+    assert.ok(k.ms / k.baked < 3, `the main thread spent ${(k.ms / k.baked).toFixed(2)} ms on a chunk: the workers make it and the main thread only takes it (${wk})`);
     // 3b. the instructor's side: a new room shows its recovery code once (32 characters in groups of four, as the faculty kit says), then the dashboard with the controls the kit names
     const pi = await open(b, base + '?slot=run3', { w: 1280, h: 800 });
     await until(pi, `!!document.querySelector('#app h1')`, 'the title screen for the instructor');

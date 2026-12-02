@@ -4,7 +4,7 @@
 // and keyed by a name, never by a prop. It follows the same pixel rules (docs/RENDER_PLAN.md section 5): a sprite is built at the exact device scale of the view (rounded to 1/1024 octave), so the blit is a straight
 // copy; while the zoom moves nothing is built and the sprite of the scale before stands in, scaled (never more than the ratio below); a build is a few milliseconds a frame at most; the pixels are
 // counted in the ledger ('props.atlas') and given back by the releaser; with no OffscreenCanvas (the Node tests) every call draws directly, which is the same picture.
-import { ledger, registerReleaser, surface } from './gfx.js';
+import { ledger, registerReleaser, surface, builds } from './gfx.js';
 import { registerProp } from './stack.js';
 import { P } from './iso.js';
 import { vseed } from './toys.js';
@@ -59,7 +59,7 @@ export function blit(ctx, key, rect, draw, ax, ay, dx = 0, dy = 0) {
           let img = f.c; if (typeof f.c.transferToImageBitmap === 'function') { try { img = f.c.transferToImageBitmap(); } catch { img = f.c; } }
           e = { key, sk, s, img, w, h, x0: rect[0], y0: rect[1], last: 0, at: t }; if (!m) MAP.set(key, m = { list: [] });
           m.list.push(e); if (m.list.length > 3) { const old = m.list.shift(); drop(old); }
-          ALL.add(e); stats.pixels += w * h; stats.builds++; ledger.register('props.atlas', stats.pixels * 4); lastCall = now(); spent += lastCall - t;
+          ALL.add(e); stats.pixels += w * h; stats.builds++; builds.n++; ledger.register('props.atlas', stats.pixels * 4); lastCall = now(); spent += lastCall - t;
           e.last = ++tick;
         }
       }
@@ -118,7 +118,7 @@ export function shared(kind, def) {
   SHARED.set(kind, def);
   const vary = def.vary || [], ext = def.ext, vs = vary.includes('#') ? vseed : null;
   const memo = new WeakMap(); // prop -> { sig, key, rect, ax, ay }: a prop's look changes only with the veil and the lite flag, so its key and box are made once
-  registerProp(kind, (ctx, p, env) => {
+  const draw = (ctx, p, env) => {
     const sig = Math.round((env.dim || 0) * 16) * 100000 + Math.round((env.hz || 0) * 50) * 10 + (env.lite ? 1 : 0);
     let m = memo.get(p);
     if (!m || m.sig !== sig) { const a = P(p.gx, p.gy); m = { sig, key: lookKey(kind, p, vary, env, vs ? vs(p) : 0), rect: rectOf(p, ext), ax: a[0], ay: a[1], draw: null }; memo.set(p, m); }
@@ -128,5 +128,6 @@ export function shared(kind, def) {
     if (def.live) def.live(ctx, p, env);
     if (ATTEND !== null) ATTEND(ctx, p, env, kind);
     return def.hit ? def.hit(p) : null;
-  });
+  };
+  registerProp(kind, def.far ? { draw, far: def.far } : draw); // (`far(ctx, p, env)`: the kind's own drawing at the island's zoom, props.js farOf, instead of the plain block of its footprint)
 }

@@ -9,6 +9,10 @@ import { ZONES } from '../js/data/index.js';
 import { Game } from '../js/engine.js';
 import { DIST } from '../js/world/layout.js';
 import { FLAGS, setFlag, setFlags } from '../js/world/stack.js';
+import { overlayMethods } from '../js/world/overlay.js';
+import { money } from '../js/world/common.js';
+import { BUYERS } from '../js/config.js';
+import { AVATAR_TONE, initialOf } from '../js/avatar.js';
 // These tests pin the LEGACY ground and sea (the full-window ground cache, the sea's one strip): they run with every layer flagged legacy (?layers=all:legacy), a picture that is still supported.
 // The V2 ground (chunks, the sea in world space) is pinned by tests/world-chunks.test.mjs and tests/world-water.test.mjs.
 const withLegacy = async (fn) => { const was = { ...FLAGS }; setFlags('all:legacy'); try { await fn(); } finally { for (const [k, v] of Object.entries(was)) setFlag(k, v); } };
@@ -127,10 +131,30 @@ test('labels are sprites at the device pixel density, cached by their content, a
   assert.notStrictEqual(L.chip('Opens at $600k', '#ffd36e', 1), a); L.setDpr(1); assert.notStrictEqual(L.chip('Opens at $500k', '#ffd36e', 1), a, 'a change of density draws them again');
   assert.equal(qs(1.0625), 1.125); assert.equal(qs(0.93), 0.875); assert.equal(qs(1.0001), 1, 'a zoom is rounded to eighths so sprites are not made afresh at every frame of a zoom');
   assert.notEqual(readable('#0a0f14'), '#0a0f14', 'a near-black district colour is lifted'); assert.equal(readable('#ffd36e'), '#ffd36e', 'a light one is left alone'); assert.equal(readable('rgba(1,2,3,.5)'), 'rgba(1,2,3,.5)');
-  const tag = L.tag('📦', '$12', '#46e38e', false, 1), bub = L.bubble('🎓', '$40', true, false, 1);
-  assert.ok(tag.w > 40 && tag.h > 20, 'a tag has the size of its text'); assert.equal(bub.ay, 22, 'a bubble is anchored where its tail begins, on its lower edge'); assert.ok(bub.ax > 10 && bub.ax < bub.w / 2 + 1);
+  const tag = L.tag('good-paperclip', '$12', '#46e38e', false, 1), bub = L.bubble('W', '#d9785f', '$40', true, false, 1), bub2 = L.bubble('W', '#78bd93', '$40', true, false, 1);
+  assert.ok(tag.w > 40 && tag.h > 20, 'a tag has the size of its text'); assert.equal(bub.ay, 22, 'a bubble is anchored where its tail begins, on its lower edge'); assert.ok(bub.ax > 10 && bub.ax < bub.w / 2 + 1); assert.notStrictEqual(bub2, bub, 'a buyer of another style is another bubble: the disc is part of the sprite'); assert.strictEqual(L.bubble('W', '#d9785f', '$40', true, false, 1), bub, 'and the same buyer is the same sprite');
   delete globalThis.OffscreenCanvas;
   const L2 = new Labels(); L2.setDpr(1); assert.equal(L2.chip('x', '#fff', 1), null, 'without OffscreenCanvas a label is not a sprite: the world draws it directly');
+});
+
+test('a buyer\'s bubble holds the buyer\'s disc, the initial in ink on the style\'s tone, drawn as a sprite and drawn directly, and no emoji', () => {
+  // a recording canvas: every call is kept with the fill colour it was made under
+  const ops = [], rec = () => new Proxy({ measureText: (s) => ({ width: String(s).length * 6 }), fillStyle: '' }, {
+    get(o, k) { if (k in o) return o[k]; if (typeof k === 'symbol') return undefined; return (...a) => { ops.push([k, o.fillStyle, ...a]); }; }, set(o, k, v) { o[k] = v; return true; },
+  });
+  for (const [id, B] of Object.entries(BUYERS).filter(([, b], i) => i % 17 === 0)) {
+    const tone = AVATAR_TONE[B.style], ch = initialOf(B.name);
+    ops.length = 0; const g = rec(), w = { labels: { bubble: () => null }, reduced: () => true, vt: 0 };
+    overlayMethods.leadBubble.call(w, g, 100, 100, 1, B, { budget: 12.5, need: 'tool', born: 0 }, false);
+    const disc = ops.findIndex((o, i) => o[0] === 'arc' && ops[i + 1]?.[0] === 'fill' && ops[i + 1][1] === tone), letter = ops.findIndex((o) => o[0] === 'fillText' && o[2] === ch);
+    assert.ok(disc >= 0, `${id}: the direct drawing fills a disc in the ${B.style} tone`); assert.ok(letter > disc, `${id}: and writes ${ch} on it, after it`);
+    assert.ok(ops.filter((o) => o[0] === 'fillText').every((o) => !/\p{Extended_Pictographic}/u.test(String(o[2]))), `${id}: no emoji in the bubble`);
+    assert.ok(ops.some((o) => o[0] === 'fillText' && o[2] === money(12.5)), `${id}: the budget is still there`);
+  }
+  const log = stubDom(); installOffscreen(log); const L = new Labels(); L.setDpr(1);
+  const sprite = L.bubble('A', AVATAR_TONE.hard, '$9', false, false, 1), other = L.bubble('A', AVATAR_TONE.friendly, '$9', false, false, 1);
+  assert.ok(sprite && other && sprite !== other, 'a sprite per tone: the disc is in the picture');
+  delete globalThis.OffscreenCanvas;
 });
 
 test('price tags that pile up are nudged apart, nearest label first, and name tags stand clear of them', async () => {
@@ -154,14 +178,15 @@ test('the whole-island view keeps every district\'s name tag, near its district 
     w.mode = 'world'; w.fit(false); w.draw(); assert.deepEqual(faults(w), []);
     assert.ok(w.cam.z < 0.45, 'the island is zoomed out past the pips: ' + w.cam.z);
     assert.equal(w.tagN, 16, `${W0}px: every district keeps its tag (none is left out)`);
-    const rects = []; for (let i = 0; i < w.tagN; i++) { const t = w.tagPlan[i], wd = t.text.length * 6.7 + 14; rects.push({ t, x0: t.x - wd / 2, x1: t.x + wd / 2, y0: t.y - 9, y1: t.y + 9 }); }
+    const rects = []; for (let i = 0; i < w.tagN; i++) { const t = w.tagPlan[i], wd = t.text.length * 6.7 + 14 + (t.mk ? 14 : 0); rects.push({ t, x0: t.x - wd / 2, x1: t.x + wd / 2, y0: t.y - 9, y1: t.y + 9 }); }
     for (const a of rects) {
       assert.ok(a.x0 >= 0 && a.x1 <= W0, `${W0}px: tag ${a.t.id} is whole on the screen`);
       assert.ok(Math.abs(a.t.y - a.t.py) <= 38 && Math.abs(a.t.x - a.t.px) <= 68 + 70, `${W0}px: tag ${a.t.id} stays near its district`);
       let covered = 0; for (const b of rects) if (b !== a) { const ow = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), oh = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0); if (ow > 0 && oh > 0) covered += ow * oh; }
       assert.ok(covered <= 0.1 * (a.x1 - a.x0) * 18, `${W0}px: tag ${a.t.id} is covered ${Math.round(100 * covered / ((a.x1 - a.x0) * 18))}% by the others`);
     }
-    const here = w.tagPlan[0]; assert.equal(here.id, w.player.zone, 'the district you are in is placed first'); assert.equal(here.k, 0, 'and stands exactly over its district'); assert.ok(here.text.startsWith('●'), 'and carries the marker that says you are there');
+    const here = w.tagPlan[0]; assert.equal(here.id, w.player.zone, 'the district you are in is placed first'); assert.equal(here.k, 0, 'and stands exactly over its district'); assert.equal(here.mk, 'mark-dot', 'and carries the marker that says you are there (a drawn dot before its name, not a character in it)'); assert.match(here.text, /^\d+  /);
+    assert.equal(w.tagPlan.slice(0, w.tagN).filter((t) => t.mk === 'mark-lock').length, 15, 'the other fifteen are not open, and each carries a drawn lock'); assert.ok(w.tagPlan.slice(0, w.tagN).every((t) => !/[●\u{1F512}]/u.test(t.text)), 'and no tag has an emoji or a symbol in its text');
     const notes = w.overlay.filter((o) => o.lo); assert.ok(notes.length >= 10, 'the locked gates and the player each have a passing note: ' + notes.length);
     for (const o of notes.filter((n) => n.on)) { // a note that is shown never lies on a name tag
       const k = qs(Math.min(1.25, Math.max(0.75, w.cam.z))), wd = (o.n * 6.7 + 14) * k, x0 = o.px - wd / 2, x1 = o.px + wd / 2, y0 = o.py - 9 * k, y1 = o.py + 9 * k; // the size the placement works with
@@ -179,9 +204,9 @@ test('name tags that still touch are drawn shorter, never dropped, and the one p
   const { w } = await world(g, { zone: 1, sel: new Set() }, [390, 844]);
   w.mode = 'world'; w.fit(false); w.draw();
   assert.ok(w.tagPlan.slice(0, w.tagN).some((t) => !t.text.includes('  ')), 'on a phone some tags are drawn short (the lock and the number)');
-  const order = []; const chip = w.chip.bind(w); w.chip = (c, x, y, text, ...r) => { order.push(text); chip(c, x, y, text, ...r); };
-  w.draw(); const texts = order.filter((t) => /^(● |\u{1F512} )?\d+( |$)/u.test(t)); assert.equal(texts.length, 16, 'sixteen tags are drawn');
-  assert.ok(texts.at(-1).startsWith('●'), 'the tag placed first (where you are) is drawn last, on top of any that still touch it');
+  const order = []; const chip = w.chip.bind(w); w.chip = (c, x, y, text, ...r) => { order.push([text, r[2] || '']); chip(c, x, y, text, ...r); };
+  w.draw(); const texts = order.filter(([t]) => /^\d+( |$)/.test(t)); assert.equal(texts.length, 16, 'sixteen tags are drawn');
+  assert.equal(texts.at(-1)[1], 'mark-dot', 'the tag placed first (where you are) is drawn last, on top of any that still touch it');
   w.focusZone(1, false); w.draw(); assert.ok(w.tagN > 0 && w.tagN < 4, 'closed in on one district a phone has only a tag or two on it: ' + w.tagN);
   const [px, py] = w.s2w(330, 120), note = { k: 'chip', lo: 1, n: 14, wx: px, wy: py, draw: () => {} }; w.overlay.push(note); w.drawOverlay(w.ctx);
   assert.equal(note.on, true, 'with no crowd of tags a passing note shows again, even on a phone');

@@ -29,18 +29,28 @@
 .dr-card:has(.dr-in:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 .dr-card > .dr-in { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; opacity: 0; cursor: pointer; }
 .dr-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .6rem; align-items: center; }
-.dr-ic { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; font-size: 1.7rem; line-height: 1; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); flex: none; }
+.dr-ic { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; line-height: 1; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); flex: none; }
+.dr-ic .gl { width: 1.6rem; height: 1.6rem; }
+.dr-ic:empty { visibility: hidden; } /* the drawings load after the Draft opens: no empty circle flashes */
 .dr-card[data-on="1"] .dr-ic { border-color: var(--gold); }
 .dr-nm { font-size: 1rem; line-height: 1.15; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .dr-box { width: 1.35rem; height: 1.35rem; border: var(--bw) solid var(--field); border-radius: 2px; display: grid; place-items: center; background: var(--bg); }
 .dr-card[data-on="1"] .dr-box { background: var(--gold); border-color: var(--gold); }
-.dr-card[data-on="1"] .dr-box::after { content: "\2713"; color: var(--on-gold); font-weight: 900; font-size: .95rem; line-height: 1; }
+.dr-card[data-on="1"] .dr-box::after { content: ""; width: .95rem; height: .95rem; background-color: var(--on-gold); -webkit-mask: var(--gl-tick) center / contain no-repeat; mask: var(--gl-tick) center / contain no-repeat; } /* the chosen Background: a tick (js/art/g-ui.js mark-tick, as a mask: the title screen has no glyph set) */
+@media (forced-colors: active) { .dr-card[data-on="1"] .dr-box::after { forced-color-adjust: none; background-color: CanvasText; } }
 .dr-body { display: grid; gap: .4rem; }
 .dr-basis { color: var(--mute); font-size: .82rem; }
 .dr-line { display: grid; grid-template-columns: 1.1rem minmax(0, 1fr); gap: .3rem; font-size: .84rem; line-height: 1.35; }
 .dr-line > b { font-family: ui-monospace, Menlo, monospace; font-size: 1.1rem; line-height: 1.1; text-align: center; }
 .dr-plus > b { color: var(--green); } .dr-minus > b { color: var(--red); }
 .dr-t { min-width: 0; overflow-wrap: anywhere; }
+/* the exact numbers: the card shows a headline for each side, and the full claims open under it on hover or focus (the build tray always shows them for the two chosen) */
+.dr-tip { position: absolute; left: -2px; right: -2px; top: calc(100% - 4px); z-index: 7; display: none; gap: .35rem; padding: .55rem .65rem; background: var(--bg2); border: var(--bw) solid var(--gold); box-shadow: 0 6px 0 rgba(0, 0, 0, .45); font-size: .82rem; line-height: 1.35; pointer-events: none; }
+.dr-tip > span { display: grid; grid-template-columns: 1rem minmax(0, 1fr); gap: .3rem; } .dr-tip b { font-family: ui-monospace, Menlo, monospace; text-align: center; }
+.dr-card:hover .dr-tip, .dr-card:has(.dr-in:focus-visible) .dr-tip { display: grid; }
+.dr-card:hover, .dr-card:has(.dr-in:focus-visible) { z-index: 6; }
+@media (hover: none) { .dr-card:hover .dr-tip { display: none; } }
+
 
 /* the tray: your build */
 .dr-tray { background: var(--panel); border: var(--bw) solid var(--gold); box-shadow: var(--shadow); padding: .75rem .85rem; display: grid; gap: .55rem; }
@@ -72,7 +82,7 @@ body:has(.dr-actions) #toasts { bottom: calc(max(.5rem, env(safe-area-inset-bott
 
 @media (max-width: 640px) {
   .dr-card { padding: .6rem .65rem .65rem; gap: .35rem; } .dr-card:nth-child(n) { transform: none; } .dr-card:hover, .dr-card[data-on="1"] { transform: none; }
-  .dr-ic { width: 2.2rem; height: 2.2rem; font-size: 1.4rem; } .dr-line { font-size: .8rem; } .dr-grid { gap: .55rem; }
+  .dr-ic { width: 2.2rem; height: 2.2rem; } .dr-ic .gl { width: 1.35rem; height: 1.35rem; } .dr-line { font-size: .8rem; } .dr-grid { gap: .55rem; }
   .dr-actions { gap: .4rem .6rem; padding: .5rem .8rem; }
   .dr-need { flex: 1 1 100%; }
   .dr-actions .grow { display: none; }
@@ -99,11 +109,12 @@ body:has(.dr-actions) #toasts { bottom: calc(max(.5rem, env(safe-area-inset-bott
 .sc-v { font-size: 1.5rem; line-height: 1.15; overflow-wrap: anywhere; }
 .sc-hero { grid-column: span 2; border-top-color: var(--gold); background: var(--warn-bg); } .sc-hero .sc-v { font-size: 2.2rem; }
 @media (max-width: 520px) { .sc-hero { grid-column: 1 / -1; } .sc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sc-hero .sc-v { font-size: 1.9rem; } }
+@media (hover: hover) { .sc-stat[title] .sc-k, th[title], dt[title], label[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: .2em; } }
 #app > .panel > h2 { padding-left: .9rem; background-image: linear-gradient(var(--gold), var(--gold)); background-repeat: no-repeat; background-size: .42rem .42rem; background-position: 0 .5em; }
 .sc-build { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: .7rem; }
 .sc-build .card { display: grid; gap: .35rem; }
 .sc-build .card > b { font-family: ui-monospace, Menlo, monospace; }
-.sc-ic { font-size: 1.5rem; margin-right: .35rem; }
+.sc-ic { margin-right: .35rem; } .sc-ic .gl { vertical-align: -.35em; }
 .sc-bg { white-space: nowrap; }
 .sc-plays dd { font-family: ui-monospace, Menlo, monospace; }
 
@@ -112,7 +123,6 @@ body:has(.dr-actions) #toasts { bottom: calc(max(.5rem, env(safe-area-inset-bott
 
 /* ---- instructor */
 .in-keep .in-code { margin-top: .4rem; }
-.in-keep .in-code > summary { cursor: pointer; padding: .2rem 0; }
 .in-keep .in-key { margin: .45rem 0; padding: .45rem .6rem; border: 1px dashed var(--line); background: var(--panel2); font-size: 1.05rem; letter-spacing: .04em; overflow-wrap: anywhere; user-select: all; }
 .in-keep .btn { margin-bottom: .3rem; }
 /* the recovery code is a secret: it never goes to paper */
@@ -124,10 +134,16 @@ body:has(.dr-actions) #toasts { bottom: calc(max(.5rem, env(safe-area-inset-bott
 .in-dist .n { font-size: .68rem; font-family: ui-monospace, Menlo, monospace; color: var(--ink); min-height: 1em; }
 .in-dist .z { font-size: .66rem; font-family: ui-monospace, Menlo, monospace; color: var(--mute); }
 .in-dist li[data-here="1"] .z { color: var(--gold); font-weight: 700; }
-.in-bgs { display: inline-flex; gap: .15rem; font-size: 1.1rem; line-height: 1; vertical-align: middle; }
+.in-bgs { display: inline-flex; gap: .15rem; line-height: 1; vertical-align: middle; } .in-bgs .gl, .in-chips .gl { display: block; }
 .in-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0 0; padding: 0; list-style: none; }
 .in-chips li { display: inline-flex; gap: .3rem; align-items: center; border: 1px solid var(--line); border-radius: 99px; padding: .08rem .55rem; font-size: .76rem; background: var(--panel2); }
 @media (max-width: 640px) { .in-dist { height: 7rem; gap: 2px; } .in-dist .z { font-size: .58rem; } }
+/* the "Right now" panel: the districts students are in this minute beside what just happened (twelve rows at most, so nothing in it scrolls) */
+.in-live .live-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: .25rem 1.5rem; }
+.in-live .in-now .in-dist { height: 6.5rem; }
+.in-feed { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; font-size: .88rem; }
+.in-feed li { display: flex; flex-wrap: wrap; gap: .1rem .4rem; align-items: baseline; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .in-live .live-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* print: the headline tiles go back to paper (the global print rule already makes the text black) */
 @media print { .sc-stat, .sc-hero, .sc-build .card { background: transparent; box-shadow: none; } }

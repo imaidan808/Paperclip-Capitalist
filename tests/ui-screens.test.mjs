@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PERKS, PERK_IDS, SKILLS, ZONE_COUNT } from '../js/config.js';
+import { PERKS, PERK_IDS, SKILLS, ZONE_COUNT, BUYERS } from '../js/config.js';
+import { initialOf, marksOf } from '../js/avatar.js';
 import { PERK_PAIRS } from '../js/data/perks.js';
 import { Session } from '../js/session.js';
 import { makeSynth } from '../js/cohort.js';
@@ -111,7 +112,7 @@ test('every Background appears, each with a labelled checkbox, a strength and a 
     assert.ok(card.includes('<em class="dr-basis">'), `${id}: the real-world basis is one italic line`);
     assert.ok(card.includes('dr-plus') && card.includes('dr-minus'), `${id}: strength and cost lines`);
     assert.ok(card.includes('Strength: ') && card.includes('Cost: '), `${id}: the lines are named for screen readers, not only coloured`);
-    assert.ok(card.includes(p.icon), `${id}: icon`);
+    assert.ok(card.includes(`<span class="dr-ic" data-bg="${id}" aria-hidden="true">`), `${id}: the disc for its drawing (the drawing itself loads after the Draft opens: tests/ui-places.test.mjs)`);
   }
 });
 
@@ -166,7 +167,8 @@ test('the tray shows both chosen cards and the build summary; Begin says what is
   assert.ok(!t2.includes('Open slot'));
   assert.match(t2, /Strong on .*weak on /);
   assert.match(actionsHTML(two), /aria-disabled="false"/);
-  assert.match(actionsHTML(two), /Ready: .*Veteran.* \+ .*Creator.*\. You start with one paperclip and \$0\./);
+  assert.match(actionsHTML(two), /Ready: .*Veteran.* \+ .*Creator.*\./);
+  assert.doesNotMatch(actionsHTML(two), /paperclip/, 'the bar does not say again what the lede says');
   assert.match(actionsHTML(draftInit()), /Pick 2 more Backgrounds to begin/);
   for (const st of [draftInit(), one, two]) assert.ok(!BAD.test(trayHTML(st) + actionsHTML(st)));
 });
@@ -367,6 +369,21 @@ test('the dashboard shows the sixteen districts: class distribution, heat map se
   assert.ok(heatHTML(S, { zone: null }, S.students(), dist).includes(`<option value="${mode}" selected>`));
   assert.ok(heatHTML(S, { zone: 7 }, S.students(), dist).includes('<option value="7" selected>'));
   assert.ok(heatHTML(S, { zone: 999 }, S.students(), dist).includes(`<option value="${mode}" selected>`), 'a bad district falls back');
+  // the matrix's columns are buyers: each head is the buyer's disc with their initial (the name stays in the hover and for a screen reader), and the key under the matrix shows the same discs
+  const esc1 = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  for (const z of [1, 7, 15]) {
+    const hm = heatHTML(S, { zone: z }, S.students(), dist), cols = Object.values(BUYERS).filter((b) => b.zone === z);
+    assert.ok(cols.length >= 5);
+    const mk = marksOf(cols.map((b) => b.name)), ini = cols.map((b) => initialOf(b.name));
+    assert.equal(new Set(mk).size, mk.length, `district ${z}: every column head is different`);
+    assert.equal(mk.some((m) => m.length > 1), new Set(ini).size < ini.length, `district ${z}: two letters exactly where a first letter repeats`);
+    for (const [i, b] of cols.entries()) {
+      const disc = `<span class="ava sm"${mk[i].length > 1 ? ` data-len="${mk[i].length}"` : ''} data-style="${b.style}" aria-hidden="true">${mk[i]}</span>`;
+      assert.ok(hm.includes(`<th scope="col" title="${esc1(b.name)}">${disc}<span class="sr">${esc1(b.name)}</span></th>`), `${b.name}: the column head is the disc and a name for a screen reader`);
+      assert.ok(hm.includes(`${disc} ${esc1(b.name)}`), `${b.name}: the key shows the disc beside the name`);
+    }
+    assert.ok(!/\p{Extended_Pictographic}/u.test(hm), `district ${z}: no emoji in the heat map`);
+  }
   // Backgrounds as two small icons with names for assistive technology, in the roster
   assert.match(p.grade, /<span class="in-bgs" role="img" aria-label="Licensed Tradesperson and Seasoned Pro"/);
   assert.ok(p.grade.includes('>District<'));
@@ -400,7 +417,7 @@ test('the gradebook uses an overall percentile and the CSV has Backgrounds, dist
   assert.ok(lines.some((l) => l.includes('"trades","pro","3"')));
   assert.ok(lines.some((l) => l.includes('"heir","creator","9"')));
   assert.ok(lines.some((l) => l.startsWith('"PC-A","\'=cmd|calc<b>Zelda</b>"')), 'a formula in an alias is made text');
-  for (const l of lines) assert.equal(l.split('","').length, 17, 'every row has the 17 columns');
+  for (const l of lines) assert.equal(l.split('","').length, 18, 'every row has the 18 columns');
 });
 
 test('the dashboard builds with no students at all and with a room that is not connected', () => {

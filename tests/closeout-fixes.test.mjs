@@ -14,7 +14,7 @@ test('A4: the clock anchor is the play button alone, so a lesson step that says 
   assert.equal(anchors.length, 1, 'one element carries it');
   assert.match(anchors[0][0], /^<button[^>]*data-act="pause"/, 'and it is the pause and play button');
   assert.doesNotMatch(html, /<div class="ctl"[^>]*data-anchor/, 'the cluster round the clock is no longer the anchor');
-  assert.match(html, /data-act="help"[^>]*>\?<\/button>/); assert.doesNotMatch(html.match(/<button[^>]*data-act="help"[^>]*>/)[0], /data-anchor/);
+  assert.match(html, /data-act="help" aria-label="Help"><svg class="gl"[^>]*aria-hidden="true">/, 'Help is a drawn question mark with a name'); assert.doesNotMatch(html.match(/<button[^>]*data-act="help"[^>]*>/)[0], /data-anchor/);
 });
 
 test('A5: a lesson shows no level, XP or skill point of its own, and its pretend level-up is not news; a real run shows both', () => {
@@ -26,7 +26,7 @@ test('A5: a lesson shows no level, XP or skill point of its own, and its pretend
   g.sandbox = { id: 'm01', warnings: [] }; // what buildSandboxGame sets: only a lesson's game has one
   const lesson = playerCard(ctx), lessonNews = tickerHTML(ctx);
   assert.doesNotMatch(lesson, /XP|point to spend|class="lv"|class="pip"/, 'no XP line, no points, no level badge: ' + lesson);
-  assert.match(lesson, /Practice, nothing here is saved/); assert.match(lesson, /data-anchor="player-card"/, 'the card is still the anchor a step can name');
+  assert.match(lesson, /Practice, nothing here is saved/); assert.doesNotMatch(lesson, /class="ini"/, 'the rehearsal\'s handle is "You": no stray letter in its disc'); assert.match(lesson, /data-anchor="player-card"/, 'the card is still the anchor a step can name');
   assert.doesNotMatch(lessonNews, /Level 2/); assert.match(lessonNews, /A buyer walked in\./, 'the next line is shown instead');
   assert.match(lessonNews, /data-i="1"/, 'and its index is its place in the whole list, so an alert opens the right one');
   g.s.news = [{ h: 3, level: 2, text: 'Level 2. You earned a skill point.' }];

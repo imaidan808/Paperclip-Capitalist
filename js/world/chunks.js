@@ -53,6 +53,27 @@ export function cellsFor(r, a, out = {}) {
   const s = CHUNK_PX / Math.max(a, 1e-6);
   out.i0 = Math.floor(r.x0 / s); out.i1 = Math.floor((r.x1 - 1e-9) / s); out.j0 = Math.floor(r.y0 / s); out.j1 = Math.floor((r.y1 - 1e-9) / s); out.s = s; return out;
 }
+/**
+ * Cut the rectangle (x0, y0, x1, y1) out of every rectangle in `parts`, a flat list of [x0, y0, x1, y1] quadruples, in place: what is left of each is up to four pieces. Pieces no wider or taller than `eps` are
+ * hairs (the same edge worked out two ways) and are left out. Answers the new length. The coverage of the ground is this: the part of a cell that nothing stands under is what is left after every stand-in is cut from it.
+ */
+/** How many cells must be bare before the ground is covered coarse first: fewer are made exact at once, the nearest first, which is no dearer than one coarse chunk and leaves no soft picture to be replaced (a pan that reveals a cell or two used to make a coarse chunk and an exact one for each). */
+export const COVER_MIN = 3;
+const CUT = [];
+export function cutParts(parts, x0, y0, x1, y1, eps = 1e-3) {
+  const out = CUT; out.length = 0;
+  for (let p = 0; p < parts.length; p += 4) {
+    const a0 = parts[p], b0 = parts[p + 1], a1 = parts[p + 2], b1 = parts[p + 3];
+    if (x0 >= a1 - eps || x1 <= a0 + eps || y0 >= b1 - eps || y1 <= b0 + eps) { out.push(a0, b0, a1, b1); continue; }
+    const lo = Math.max(b0, y0), hi = Math.min(b1, y1), l = Math.max(a0, x0), r = Math.min(a1, x1);
+    if (b0 < y0 - eps) out.push(a0, b0, a1, y0);   // above the cut
+    if (b1 > y1 + eps) out.push(a0, y1, a1, b1);   // below it
+    if (a0 < l - eps) out.push(a0, lo, l, hi);     // to its left
+    if (a1 > r + eps) out.push(r, lo, a1, hi);     // and to its right
+  }
+  parts.length = out.length; for (let q = 0; q < out.length; q++) parts[q] = out[q];
+  return parts.length;
+}
 /** A chunk's integer key: its scale key, column and row (cells stay within +-2,000 at any zoom the world allows, and a scale key within 0 to 2^20). */
 export const chunkKey = (sk, i, j) => (sk * 4096 + (i + 2048)) * 4096 + (j + 2048);
 /**
@@ -63,6 +84,22 @@ export const chunkKey = (sk, i, j) => (sk * 4096 + (i + 2048)) * 4096 + (j + 204
 export const STALE_UP = 1.5, STALE_DOWN = 0.7;
 /** A chunk baked for a zoom in motion (coarse: baked at about half the scale of the zoom when the zoom goes in, so a third of the chunks cover a window) stands in over a wider window, up to 3.2 times magnified and down to 0.5: soft for the moment the zoom lasts, and the exact scale is baked the moment it rests. */
 export const COARSE_UP = 3.2, COARSE_DOWN = 0.5;
+/** A stand-in magnified this much or more is drawn plain while the scale moves, on a CPU-drawn canvas only (a smoothed scaled blit costs 3 times a plain one there; a GPU canvas smooths for free). */
+export const NEAREST_ABOVE = 1.6;
+export const standInSmooth = (k, zooming, soft) => !(soft && zooming && k >= NEAREST_ABOVE);
 export const staleRatio = (a0, a, coarse = false) => { const k = a / a0; return (coarse ? k <= COARSE_UP && k >= COARSE_DOWN : k <= STALE_UP && k >= STALE_DOWN) ? k : 0; };
 /** How many chunks the cache may hold: what the window touches, plus a third for the stale ones that stand in while a zoom settles and the cells a zoom out reveals, plus two. The memory table of docs/RENDER_PLAN.md is this number x 0.59 MB (the window touches at most 54 at dsf 2; a real window is 40 to 48). */
 export const chunkCap = (w, h, dpr) => Math.ceil(chunksTouched(w, h, dpr) * 1.35) + 2;
+
+// ---------------------------------------------------------------- the overview: the whole island's ground at a very coarse scale, always under the rest
+/**
+ * The scale of the overview, device pixels to the world pixel: one pixel of it is 16 world pixels (half a tile), so a chunk of it covers 6,144 world pixels on a side and the whole box the camera can reach is a handful of
+ * chunks (6 for the island today, 3.5 MB). It is what shows, soft, wherever the exact chunks and the stand-ins do not reach yet (groundcache.js): a camera that jumps, or a zoom out that reveals ground nobody has made, never
+ * shows the bare sea. Far too coarse to be a stand-in by the ratio rule (chunks.js staleRatio), so the store keeps it apart from the chunks of the frame's scales (chunkcache.js `ov`).
+ */
+export const OVERVIEW_A = 0.0625;
+/** The cells of the overview's grid that cover a world box { x0, x1, y0, y1 }: { i0, i1, j0, j1, s } inclusive, the cell (i, j) covering world x from i s. */
+export function overviewCells(b, out = {}) {
+  const s = CHUNK_PX / OVERVIEW_A;
+  out.i0 = Math.floor(b.x0 / s); out.i1 = Math.floor((b.x1 - 1e-6) / s); out.j0 = Math.floor(b.y0 / s); out.j1 = Math.floor((b.y1 - 1e-6) / s); out.s = s; return out;
+}

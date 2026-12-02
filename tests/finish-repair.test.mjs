@@ -59,6 +59,8 @@ const STRICT = process.env.PC_STRICT_DOCS === '1', ALLOW = 24;
 test('F2: the sizes docs/ARCHITECTURE.md quotes are the shipped tree\'s, not the launch pass\'s', () => {
   const md = read('docs/ARCHITECTURE.md'), m = measured(), kb = (n) => n / 1024, slack = STRICT ? 0.01 : 0.10;
   const close = (said, real, what) => assert.ok(Math.abs(said - real) / real <= slack, `${what}: the document says ${said} KB and the staged tree measures ${real.toFixed(1)} KB (within ${slack * 100}%; \`node scripts/arch-figures.mjs --write\` refreshes the document)`);
+  // each figure is said once: `node scripts/arch-figures.mjs --write` refreshes the first copy of a line it finds, so a second copy (a merge of two branches that both edited the table leaves two) goes stale beside it, and the document then says two things
+  for (const [re, what] of [[/^\| Requests \|/gm, 'the Requests row'], [/^\| Transferred \|/gm, 'the Transferred row'], [/^\| Before the first screen \|/gm, 'the first screen\'s row'], [/\*\*The first screen, and the rest\.\*\*/g, 'the paragraph on the first screen and the rest']]) assert.equal((md.match(re) || []).length, 1, `${what} is in the document once`);
   const t = /\| Transferred \| about ([\d,]+) KB gzipped \(([\d,]+) KB of JavaScript and ([\d,]+) KB of CSS before gzip/.exec(md);
   assert.ok(t, 'the Transferred row says its three figures');
   close(num(t[1]), kb(m.total), 'gzipped'); close(num(t[2]), kb(m.js[0]), 'JavaScript'); close(num(t[3]), kb(m.css[0]), 'CSS');
@@ -140,7 +142,7 @@ test('F6: the faculty kit\'s recovery flow names the controls the dashboard and 
 
 test('F7: the Ops blurb promises what Ops does: cheaper working lots, but a dearer wreck (and the rest of it is held in tests/leftovers.test.mjs)', () => {
   assert.doesNotMatch(SKILLS.ops.blurb, /lower sourcing prices/);
-  assert.match(SKILLS.ops.blurb, /lower prices on working lots \(wrecks ask more as your Ops rises\)/);
+  assert.match(SKILLS.ops.blurb, /cheaper working lots, but dearer wrecks/);
   // the engine: a sound lot gets cheaper with Ops (97% of its value at Ops 1, 2.5 points less each level, never under 84%), a wreck dearer (1.00 times its as-is value at Ops 1, 1.21 at Ops 2)
   const lot = (ops) => Math.max(ECON.lotDiscLo, ECON.lotDiscHi - 0.025 * (ops - 1)), wreck = (ops) => Math.max(ECON.brokenLo, 1 - ECON.brokenSlope * (ops - 1));
   assert.ok(lot(4) < lot(1) && wreck(4) > wreck(1), 'the two prices move opposite ways with Ops');
@@ -182,7 +184,7 @@ test('A1: Other People\'s Money stops its own clock when the glut lands, so the 
   assert.equal(shock.pause, true, 'the step that waits for the glut says the clock stops with it');
   for (const other of ACADEMY.flatMap((x) => x.steps.map((s) => [x.id, s]))) if (!(other[0] === 'm07' && other[1].id === 'shock')) assert.equal(other[1].pause, undefined, `${other[0]} ${other[1].id} is played with the clock in the player's hands`);
   assert.doesNotMatch(shock.say, /pause the clock/i, 'the card no longer tells the player to do what cannot be done in time');
-  assert.match(shock.say, /warning pops up at once/); assert.match(shock.say, /The clock stops itself then/); assert.match(shock.hint, /the clock stops itself when the glut is in effect/);
+  assert.match(shock.say, /warning appears at once/); assert.match(shock.say, /The clock stops itself then/); assert.match(shock.hint, /the clock stops itself when the glut is in effect/);
   assert.match(again.say, /the clock has stopped/);
   // the real engine and the real step resolver: the pause is asked for at the glut's event, not before, and not by any other event
   const S = A.makeSandboxSession(m.setup, { id: m.id, zone: m.zone }), g = S.game, events = [];
@@ -255,7 +257,7 @@ test('A3: the Deal Room\'s whole-deal Quick carries the lesson\'s frame, and the
 test('A4: the Deal Room\'s card keeps off what the lessons ask the player to read', () => {
   const src = read('js/ui/academy.js');
   assert.match(src, /const READ = '\.deal \.bubble, \.deal-stage \.callout, \.deal-result \.rhead, \.deal-result \.rlines, \.deal-score > div';/);
-  assert.match(src, /for \(const e of host\.querySelectorAll\(READ\)\) add\(e, 0\.4\);/, 'at a weight under a control\'s');
+  assert.match(src, /for \(const e of host\.querySelectorAll\(READ\)\) add\(e, 0\.4, 0, false, false, true\);/, 'at a weight under a control\'s, and marked `read` (not a control): chooseSize prefers a size of the card that does not cover it');
   // the selectors name things the room really draws
   const m = M('m01'), g = A.makeSandboxSession(m.setup, { id: m.id, zone: m.zone }).game, run = D.startRun(g, { kind: 'sell', assetId: g.s.assets[0].id, leadId: 'sim-student' });
   run.quick(); const h = UI.sheetHTML({ ...D.modelOf(run, {}), pick: [], slider: 0.2 });
@@ -366,11 +368,20 @@ test('V1: the privacy lines say what "Start over" deletes: the run, not the Foun
 });
 
 test('V2: the licence the site declares is a file in the repository', () => {
+  // The author's decision of 2026-10-30: all rights reserved. The source is published to be read, and the game is sold to universities.
   assert.ok(existsSync(join(ROOT, 'LICENSE')), 'LICENSE');
   const lic = read('LICENSE');
-  assert.match(lic, /^MIT License\n\nCopyright \(c\) 2026 \S+\n/); assert.match(lic, /Permission is hereby granted, free of charge/); assert.match(lic, /THE SOFTWARE IS PROVIDED "AS IS"/);
-  assert.equal(JSON.parse(read('package.json')).license, 'MIT'); assert.match(read('index.html'), /opensource\.org\/licenses\/MIT/); assert.match(read('llms.txt'), /MIT licensed/); assert.match(read('README.md'), /MIT licensed/);
+  assert.match(lic, /^Copyright \(c\) 2026 [^\n]+\. All rights reserved\.\n/); assert.match(lic, /\bNo license is granted\b/); assert.match(lic, /THE SOFTWARE IS PROVIDED "AS IS"/);
+  assert.doesNotMatch(lic, /^MIT License|Permission is hereby|free of charge/im, 'no grant of the MIT kind, whole or restricted');
   assert.ok(!/—/.test(lic), 'no em dash');
+  // every place that names a license names that one: the two package files and the relay's lockfile, the page's JSON-LD (the file's address, as the faculty kit's link is), llms.txt and the README
+  const LICENSE_URL = 'https://github.com/imaidan808/Paperclip-Capitalist/blob/main/LICENSE';
+  for (const f of ['package.json', 'server/package.json']) { const p = JSON.parse(read(f)); assert.equal(p.license, 'UNLICENSED', f); assert.equal(p.private, true, `${f}: unlicensed and private, so npm cannot publish it`); }
+  assert.equal(JSON.parse(read('server/package-lock.json')).packages[''].license, 'UNLICENSED', 'the lockfile says what the package file says');
+  assert.equal(JSON.parse(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(read('index.html'))[1]).license, LICENSE_URL, 'the page declares the LICENSE file of the repository');
+  assert.ok(read('llms.txt').includes(`](${LICENSE_URL})`), 'llms.txt links to the file'); assert.ok(read('README.md').includes('](LICENSE)'), 'the README links to the file');
+  for (const f of ['llms.txt', 'README.md']) assert.match(read(f), /All rights reserved/, f);
+  for (const f of ['index.html', 'llms.txt', 'README.md', 'package.json', 'server/package.json', 'LICENSE']) assert.doesNotMatch(read(f), /\bMIT\b|opensource\.org/, `${f} still names an open license`);
 });
 
 test('V3: the dashboard\'s grading line links to a rubric a visitor can open (docs/ is not published)', () => {
@@ -522,10 +533,9 @@ test('round 2 A2: the sale that is paid at the crate\'s real condition says what
     assert.equal(sm.ok, true, how);
     const line = sm.lines[0], paid = sm.numbers.you;
     assert.ok(Math.abs(paid / said - lot) < 0.01, `${how}: the price paid ${paid} is ${lot} of the price the Close agreed, ${said} (the lot's real condition)`);
-    assert.equal(line, `The talk closed at ${$(said)}. The buyer then checked the crate and found it at 90% of the condition it was described at, so the sale closed at ${$(paid)}.`, `${how}: the card says both prices and why`);
+    assert.equal(line, `The talk closed at ${$(said)}. The buyer checked the crate, found it at 90% of its described condition, and paid ${$(paid)}.`, `${how}: the card says both prices and why`);
     assert.ok(sm.headline.includes($(paid)), `${how}: and the headline's price is the second one`);
-    const cond = sm.reasons.find((r) => r.label === 'Condition'); assert.ok(cond, `${how}: the Why list has the reason`); assert.match(cond.text, /really 90% of the condition it was described at, so the buyer paid x0\.90 of the price the talk closed at\./);
-    assert.ok(sm.reasons.findIndex((r) => r.label === 'Haggle') + 1 === sm.reasons.indexOf(cond), `${how}: right after the Haggle reason`);
+    assert.ok(!sm.reasons.some((r) => r.label === 'Condition'), `${how}: the line says it, and the Why list does not say it a second time`);
   }
 });
 
@@ -553,7 +563,7 @@ test('round 2 A2: the Close stage tells a lot-bought crate\'s seller, once the p
   run.act({ type: 'anchor', level: 'high' }); run.act({ type: 'hold' }); run.act({ type: 'accept' });
   const callout = /<div class="callout good">(Agreed at [^<]*)<\/div>/.exec(html());
   assert.ok(callout, 'the stage\'s callout');
-  assert.match(callout[1], new RegExp(`^Agreed at ${$(run.res.close.price).replace(/\$/g, '\\$')}\\. The buyer checks the crate before paying, so the price you are paid follows its real condition and can come out below this\\.$`));
+  assert.match(callout[1], new RegExp(`^Agreed at ${$(run.res.close.price).replace(/\$/g, '\\$')}\\. The buyer checks the crate before paying, so its real condition moves the price\\.$`));
   const walk = D.startRun(dealDay(), { kind: 'sell', assetId: undefined, leadId: 'antique-dealer' }); assert.equal(walk.ok, false, 'a deal with no crate does not start');
 });
 
@@ -561,8 +571,8 @@ test('round 2 A2: the sale card says what "the crate\'s value" is: the market va
   for (const [id, cls, lead, prep] of [['m10', 'antiqueFurniture', 'antique-dealer', dealDay], ['m05', 'van', 'fleet-buyer', () => { const g = sandboxOf('m05'); const f = D.startRun(g, { kind: 'repair', assetId: assetOf(g, 'van').id }); f.act({ type: 'careful' }); f.finish(); return g; }]]) {
     const g = prep(), a = assetOf(g, cls), market = g.val(a);
     const run = D.startRun(g, { kind: 'sell', assetId: a.id, leadId: lead }); run.quickAll(); const sm = run.finish();
-    const vs = sm.lines.find((l) => /against the crate's value|times the crate's value/.test(l));
-    assert.ok(vs, `${id}: the comparison stays`); assert.ok(vs.includes(`of ${$(market)}, what the market values it at now`), `${id}: "${vs}" names the market value ${$(market)}`);
+    const vs = sm.lines.find((l) => /the crate's market value/.test(l));
+    assert.ok(vs, `${id}: the comparison stays`); assert.ok(vs.includes(`market value of ${$(market)}`), `${id}: "${vs}" names the market value ${$(market)}`);
     assert.equal(sm.title, 'Sold below market', `${id}: the verdict is the same, and now it is explained`);
   }
 });
@@ -635,7 +645,7 @@ test('browser A1, A5: lesson 7 stops its own clock when the glut lands, and its 
     if (await p.eval(`document.querySelector('dialog#dlg').open`)) await press(p, 'dialog#dlg button', '^Continue$');
     await until(p, `!document.querySelector('dialog#dlg').open`, 'the deal closed');
     assert.equal(await clockPaused(), 'true', 'the clock waits for the player at step 5 (the button says it is paused)');
-    await pressed(p, '[data-act="pause"]'); assert.equal(await clockPaused(), 'false', 'and runs when the player presses it'); await atStep(p, 6, 7);
+    await pressed(p, '[data-act="pause"]', '^', 'the clock button (a drawn glyph: no text of its own)'); assert.equal(await clockPaused(), 'false', 'and runs when the player presses it'); await atStep(p, 6, 7);
     await atStep(p, 7, 7); // the glut took hold: about 3 seconds at 16x
     assert.equal(await clockPaused(), 'true', 'and it stopped itself with the glut, so the Bank shows the stress the card asks about');
     assert.match(await p.eval(`document.querySelector('.ac-say').innerText`), /The glut is in and the clock has stopped\./);
@@ -649,7 +659,7 @@ test('browser A1, A5: lesson 7 stops its own clock when the glut lands, and its 
     g = await geo();
     assert.equal(g.inBody, true, 'Show me scrolled the panel to it'); assert.match(g.look, /gold frame/);
     assert.ok(g.ring[0] <= g.btn[0] && g.ring[1] <= g.btn[1], `the frame ${g.ring} stands on the button ${g.btn.map(Math.round)}`);
-    await pressed(p, '[data-act="bank-repay"]'); await until(p, `/WHY IT WORKED/i.test((document.querySelector('.ac-sheet .ac-eyebrow')||{}).innerText||'')`, 'the lesson won');
+    await pressed(p, '[data-act="bank-repay"]'); await until(p, `/RESULT/i.test((document.querySelector('.ac-sheet .ac-eyebrow')||{}).innerText||'')`, 'the lesson won'); // (the sheet after a win is the Result since the copy pass of 2026-11-03; it was "Why it worked")
   } finally { await p.close(); }
 });
 
@@ -717,7 +727,8 @@ test('browser A3, A4, A7: a tap lands on the Market\'s Sell button at 360x640 wh
     // at rest: unchanged for 700 ms, so the card's beat (every 200 ms) and its hold after a press (350 ms) have both passed: two reads a moment apart can agree while the card is still waiting to be placed for what the click changed
     await until(p, `(()=>{const c=document.querySelector('.ac-coach'); const r=c.getBoundingClientRect(); const k=[r.x,r.y,r.width,r.height].join(), n=Date.now(), w=window.__ck; if(!w||w.k!==k){window.__ck={k,since:n}; return false} return n-w.since>=700})()`, 'the card at rest');
     const over = await p.eval(`(()=>{const c=document.querySelector('.ac-coach').getBoundingClientRect(); return [...document.querySelectorAll('.deal .bubble, .deal-stage .callout, .deal-score > div')].map(e=>{const r=e.getBoundingClientRect(); return Math.max(0,Math.min(r.right,c.right)-Math.max(r.left,c.left))*Math.max(0,Math.min(r.bottom,c.bottom)-Math.max(r.top,c.top))}).reduce((a,x)=>a+x,0)})()`);
-    assert.equal(over, 0, 'no pixel of the result line, the seller\'s reply or the footer\'s cells is under the card');
+    const detail = over ? await p.eval(`(()=>{const c=document.querySelector('.ac-coach').getBoundingClientRect(), q=(r)=>[r.left,r.top,r.right,r.bottom].map(Math.round); const hits=[...document.querySelectorAll('.deal .bubble, .deal-stage .callout, .deal-score > div')].map(e=>{const r=e.getBoundingClientRect(), a=Math.max(0,Math.min(r.right,c.right)-Math.max(r.left,c.left))*Math.max(0,Math.min(r.bottom,c.bottom)-Math.max(r.top,c.top)); return a>0?{cls:e.className,text:e.textContent.trim().slice(0,50),rect:q(r),area:Math.round(a)}:null}).filter(Boolean); return {card:q(c),cardClass:document.querySelector('.ac-coach').className,dialog:q(document.querySelector('dialog#dlg').getBoundingClientRect()),win:[innerWidth,innerHeight],font:getComputedStyle(document.body).fontFamily.slice(0,90),hits}})()`) : null; // (what overlaps and where, for a runner whose fonts are not the author's)
+    assert.equal(over, 0, 'no pixel of the result line, the seller\'s reply or the footer\'s cells is under the card: ' + JSON.stringify(detail));
   } finally { await p.close(); }
 });
 

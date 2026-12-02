@@ -1,21 +1,29 @@
 // Things that move: buyers, the player, freight trucks and the traffic on the roads. LEGACY drawers.
 // Owner: T4 PROPS, NATURE AND CHARACTERS (docs/RENDER_PLAN.md).
 import { BUYERS, ZONES } from '../config.js';
+import { leadAlpha, bubbleAlpha } from './common.js';
 import { P, box, shadow, ellipse, person, tone, shade, clamp, strHash } from './iso.js';
-import { LAYOUT, DIST, EDGES, zAt, polyAt, polyInfo } from './layout.js';
+import { personLook } from './palette.js';
+import { LAYOUT, DIST, EDGES, zAt, polyAt, polyInfo, offsetPoly } from './layout.js';
 import './vehicles.js'; // the V2 drawers of the truck and car layers register themselves too
 import './characters.js'; // the V2 drawers of the lead and player layers register themselves (stack.js registerLayer) and are used while those flags are v2
 
-const SHIRTS = ['#c0392b', '#2f80ed', '#27ae60', '#9b51e0', '#f2994a', '#16a085', '#d35400', '#8e44ad', '#2980b9', '#c0762b'];
-const HAIR = ['#2b1b10', '#7a3b12', '#c9a26a', '#555555', '#111111'];
-export const lookOf = (id) => { const h = strHash(String(id)); return { shirt: SHIRTS[h % SHIRTS.length], hair: HAIR[(h >> 4) % HAIR.length], skin: ['#f1c27d', '#e0ac69', '#c68642', '#8d5524'][(h >> 8) % 4], pants: ['#27324a', '#3b3b3b', '#4a3b2c'][(h >> 12) % 3] }; };
+/** A buyer's look for the legacy drawer (the fallback path): the same vibrant palette and the same hash as the V2 figures' own (palette.js personLook), so both paths dress a person alike. */
+export const lookOf = (id) => personLook(strHash(String(id)));
 export const CARS = 18;
-const CAR_EDGES = EDGES.filter((e) => !e.path && !e.ferry);
+/** Tiles a second a car travels, on every road (it was a share of the road's length a second: 8 tiles on the longest road, a crawl on the shortest), and how far from the middle of the road its lane is. */
+export const CAR_SPEED = 2.6, LANE = 0.5;
+/** The roads that carry a car, in the order of the plan: not a footpath, not the ferry, and not a fork's stem (the few tiles from a port to the node where two roads part: the cars of its two branches are the traffic of it), so there is one car to each of the 18 roads of the island and `(i * 7) % 18` is a permutation. */
+export const CAR_EDGES = EDGES.filter((e) => !e.path && !e.ferry && !e.stem);
+const LANES = new WeakMap();
+/** The two lanes of a road: its middle line (the corners are arcs: roadshape.js) offset to the right of each direction of travel, so the cars of both directions keep the same hand and a bend is a curve, not a corner. */
+const lanesOf = (e) => { let L = LANES.get(e); if (!L) LANES.set(e, L = { fwd: polyInfo(offsetPoly(e.pts, LANE)), back: polyInfo(offsetPoly([...e.pts].reverse(), LANE)) }); return L; };
 export const actorMethods = {
   drawLead(ctx, e) {
     const z = zAt(e.x, e.y), [x, y] = P(e.x, e.y, z), B = BUYERS[e.seg], l = e.lead, calm = this.reduced();
     const hov = this.hover?.eid === e.id;
-    if (e.leaving) ctx.globalAlpha = clamp(1 - (this.t - e.leaveAt) / 4200, 0.2, 1);
+    const a = calm ? (e.leaving ? 0 : 1) : leadAlpha(e.born, e.leaving ? e.leaveAt : null, this.t); if (a <= 0.004) return;
+    if (a < 1) ctx.globalAlpha = a;
     if (this.far) { ctx.fillStyle = l?.need ? '#ffd36e' : e.look.shirt; ctx.fillRect(x - 2.5, y - 8, 5, 8); ctx.globalAlpha = 1; }
     else {
       if (l?.need && !e.leaving) { const k = 0.5 + 0.5 * Math.sin(this.vt / 300); ellipse(ctx, x, y + 1, 15 + 3 * k, 7 + 1.5 * k, `rgba(255,211,110,${0.28 + 0.2 * k})`); }
@@ -23,10 +31,9 @@ export const actorMethods = {
       ctx.globalAlpha = 1;
     }
     void calm;
-    if (!e.leaving && l) {
-      this.hits.push({ eid: e.id, kind: 'lead', id: e.id.slice(5), zone: e.zone, label: `${B.name}${l.need ? ', urgent' : ''}`, circle: [x, y - 16, 20], lead: l });
-      if (this.cam.z > 0.5 || hov) this.overlay.push({ k: 'bub', n: 6, wx: x, wy: y - 40, draw: (g, px, py, s) => this.leadBubble(g, px, py, s, B, l, hov) });
-    }
+    if (!e.leaving && l) this.hits.push({ eid: e.id, kind: 'lead', id: e.id.slice(5), zone: e.zone, label: `${B.name}${l.need ? ', urgent' : ''}`, circle: [x, y - 16, 20], lead: l });
+    const ba = !l ? 0 : calm ? (e.leaving ? 0 : 1) : bubbleAlpha(e.born, e.leaving ? e.leaveAt : null, this.t);
+    if (ba > 0.01 && (this.cam.z > 0.5 || hov)) this.overlay.push({ k: 'bub', n: 6, wx: x, wy: y - 40, draw: (g, px, py, s) => { const pa = g.globalAlpha; g.globalAlpha = pa * ba; this.leadBubble(g, px, py, s, B, l, hov && !e.leaving); g.globalAlpha = pa; } });
   },
 
   drawPlayer(ctx) {
@@ -37,6 +44,9 @@ export const actorMethods = {
     person(ctx, x, y, 1.3, look, this.vt, pl.moving, pl.dir);
     this.overlay.push({ k: 'chip', lo: 1, n: 3, wx: x, wy: y - 48, draw: (g, px, py, s) => this.chip(g, px, py, 'You', '#ffd36e', s) });
   },
+
+  /** A classmate (peers.js) has no legacy drawer: the picture the world had before classmates drew none, so with the layer's flag on legacy there are none. */
+  drawPeer() {},
 
   /** Where a freight truck is now: it leaves its depot door, drives the avenue's right-hand lane and arrives at the other district's door. */
   truckPos(e) {
@@ -66,14 +76,13 @@ export const actorMethods = {
     this.overlay.push({ k: 'chip', n: 16, wx: x, wy: y - 40, draw: (g, px, py, s) => this.chip(g, px, py, `${e.f.items.length} crate${e.f.items.length > 1 ? 's' : ''} to ${ZONES[e.f.to].short}`, '#ffd36e', s) });
   },
 
-  /** Traffic on the open roads between districts: cars shuttle along them in both lanes and fade in and out at the ends. */
+  /** Traffic on the open roads between districts: one car to a road, in its lane, at a steady speed, facing the way it goes (`ang`, from +gx towards +gy), fading in and out over the first and last six tiles of the lane (a quarter of it on a short road). */
   cars() {
     const out = this.carOut || (this.carOut = []); let n = 0;
     for (let i = 0; i < CARS; i++) {
       const e = CAR_EDGES[(i * 7) % CAR_EDGES.length]; if (this.unlocked && !this.unlocked.has(e.gate)) continue;
-      const fwd = i % 2 === 0, u = (i * 0.137 + this.t * (0.00008 + (i % 5) * 0.00001)) % 1, s = fwd ? u * e.len : (1 - u) * e.len, a = polyAt(e, s), k = (fwd ? 0.5 : -0.5);
-      const x = a.x - a.dy * k, y = a.y + a.dx * k, c = this.carList[n]; // the records are reused every frame
-      c.gx = x; c.gy = y; c.i = i; c.key = x + y + 0.4; c.horiz = Math.abs(a.dx) > Math.abs(a.dy); c.fade = clamp(Math.min(s, e.len - s) / 6, 0, 1); out[n++] = c;
+      const lane = i % 2 === 0 ? lanesOf(e).fwd : lanesOf(e).back, len = lane.len, v = CAR_SPEED * (0.9 + (i % 5) * 0.05), s = (((i * 0.137) % 1) * len + this.t * 0.001 * v) % len, a = polyAt(lane, s), c = this.carList[n]; // the records are reused every frame
+      c.gx = a.x; c.gy = a.y; c.i = i; c.key = a.x + a.y + 0.4; c.ang = Math.atan2(a.dy, a.dx); c.horiz = Math.abs(a.dx) > Math.abs(a.dy); c.fade = clamp(Math.min(s, len - s) / Math.min(6, len * 0.25), 0, 1); out[n++] = c; // (six tiles, or a quarter of a short road: a car on an 11 tile road never reached its full colour)
     }
     out.length = n; return out;
   },

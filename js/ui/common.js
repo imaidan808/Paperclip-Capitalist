@@ -1,5 +1,6 @@
 // Shared UI plumbing: DOM helpers, focus-safe rendering, announcements, dialogs, settings, sound and pixel fx.
 import { kv } from '../session.js';
+import { cleanRelay } from '../net.js';
 import { audio, bindSettings, initAudio, legacySfx, migrateAudio, mirrorFlat, audioSettingsHTML, bindAudioSettings, rememberLinkRule } from '../audio/index.js';
 export { fmtMoney as money, fmtPct as pct, fmtX as xfmt } from '../market.js';
 
@@ -27,9 +28,24 @@ export function applySettings() {
 export const reduced = () => settings.motion === 'reduce' || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 // ---- rendering that does not steal focus or clobber typing
-export function setHTML(el, html) {
+// A tap is a press and a release on the same button, and the click is made of the two. A panel that is drawn again between them puts new buttons where the old ones were: the release lands on a
+// button the press never touched and the click goes to neither (tests/press-in-flight.test.mjs: the Academy's Borrow, lost three taps in six). So a panel that asks for it ({ press: true }) is not drawn
+// while a press that began inside it is down. Nothing is lost by it: setHTML says "not drawn" and keeps the old markup as the drawn one, so the next draw writes the new (a tick, or `then`, told when the
+// press is over). Only a caller that draws again by itself when the press is over asks (the shell's panels): a draw held back from one that does not would stay held back.
+const PRESS_MAX = 2500; // ms: a release that has not come by then is not coming (the window lost the pointer), and a panel must not stay frozen for it
+let pressing = null; // { el, at }: where the pointer went down, while it is down
+const pressedIn = (el) => !!pressing && Date.now() - pressing.at < PRESS_MAX && typeof el.contains === 'function' && el.contains(pressing.el);
+/** Watches the page's presses until the function it returns is called. `then` is called when a press has ended, after the click its release makes (which comes in the same task) has been handled. */
+export function watchPress(doc, win, then) {
+  const start = (e) => { pressing = { el: e.target, at: Date.now() }; };
+  const end = () => { if (!pressing) return; pressing = null; setTimeout(then, 0); };
+  doc.addEventListener('pointerdown', start, true); doc.addEventListener('pointerup', end, true); doc.addEventListener('pointercancel', end, true); win.addEventListener('blur', end);
+  return () => { doc.removeEventListener('pointerdown', start, true); doc.removeEventListener('pointerup', end, true); doc.removeEventListener('pointercancel', end, true); win.removeEventListener('blur', end); pressing = null; };
+}
+export function setHTML(el, html, { press = false } = {}) {
   if (!el) return false;
   if (el._html === html) return false;
+  if (press && pressedIn(el)) return false;
   const a = document.activeElement;
   if (a && el.contains(a) && a.matches('input:not([type=checkbox]):not([type=radio]), select, textarea')) return false; // never re-render under a typing user
   const fid = a && el.contains(a) ? a.dataset.fid : null;
@@ -124,6 +140,12 @@ export function announce(msg, assertive = false) {
     r.textContent = '';
     setTimeout(() => { r.textContent = msg; }, 30);
   }
+}
+/** The relay address a form holds, cleaned (net.js cleanRelay): '' when none was typed, or null, after saying so, when what was typed is not an address (a room that quietly fell back to this browser's tabs would look joined and be alone). */
+export function relayOf(raw) {
+  const typed = String(raw || '').trim(), relay = cleanRelay(typed);
+  if (typed && !relay) { toast('That is not a relay URL. Paste the one your instructor gave you (it starts with wss:// or https://), or leave the field empty.', 'warn', 7000); return null; }
+  return relay;
 }
 export function toast(msg, level = 'info', ms = 4200, o = {}) { // o.refusal: the toast answers an action the engine refused (say(r)); the sound layer plays its "no" for those and for no other bad toast. o.own: its sound is requested by the code that raised it (a reward: the resolver may keep it quiet), so the toast's fallback "ok" stays out
   const box = $('#toasts');
@@ -314,14 +336,12 @@ export function settingsDialog(onChange) {
   const d = dlg.open(`
     <button class="btn ghost sm x" data-close>Close</button>
     <h2 tabindex="-1" autofocus>Display and sound</h2>
-    <p class="mute small">This game targets WCAG 2.2 AA. Everything works with a keyboard: Tab to move, Enter or Space to press, Escape to close windows.</p>
     <div class="grid g2">
       <div><label for="s-contrast">Contrast</label><select id="s-contrast" data-k="contrast"><option value="normal">Standard dark</option><option value="high">High contrast</option></select></div>
       <div><label for="s-motion">Motion</label><select id="s-motion" data-k="motion"><option value="auto">Follow my system</option><option value="reduce">Reduce motion</option></select></div>
       <div><label for="s-size">Text size</label><select id="s-size" data-k="size"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option><option value="xl">Extra large</option></select></div>
     </div>
-    ${audioSettingsHTML(settings.audio, audio.state)}
-    <p class="small mute gap">Settings are stored only in this browser. No account, no personal data.</p>`, { label: 'Settings' });
+    ${audioSettingsHTML(settings.audio, audio.state)}`, { label: 'Settings' });
   for (const sel of d.querySelectorAll('select[data-k]')) {
     const k = sel.dataset.k;
     sel.value = settings[k];

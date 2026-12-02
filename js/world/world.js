@@ -13,12 +13,14 @@ import { LAYOUT, DIST, SPOTS, PLOTS, SCENERY, BW, BD, zAt, zoneAt } from './layo
 import { Fx } from './fx.js';
 import { Lighting, dayTargets } from './lighting.js';
 import { Labels } from './labels.js';
-import { surface, softwareRaster, releaseAll, ledger, LEDGER_LIMIT_MB } from './gfx.js';
+import { surface, softwareRaster, releaseAll, ledger, LEDGER_LIMIT_MB, builds } from './gfx.js';
 import { snapTranslation } from './chunks.js';
-import { SLOW_MS, FAST_MS, GOV_WAIT, GOV_DOWN, judge } from './governor.js';
+import { SLOW_MS, FAST_MS, GOV_WAIT, GOV_DOWN, BUILD_GRACE, judge } from './governor.js';
+import { veilAt, VEIL_MAX_MS, VEIL_FADE_MS } from './veil.js';
 import { clearSprites, setSpriteBudget, trimSprites } from './sprites.js';
-import { FAR_ZOOM, FOG_DIM, money } from './common.js';
+import { FAR_ZOOM, FOG_DIM, money, leaveEnd } from './common.js';
 import { runLayer } from './stack.js';
+import { cleanName } from '../names.js';
 import { releaseShadows } from './shadow.js';
 import { lodOf, farMix } from './lod.js';
 import { lookOf, CARS } from './ents-actors.js';
@@ -69,12 +71,14 @@ export class World {
     this.fx = new Fx(); this.light = new Lighting(); this.light.perFrame = 1; this.labels = new Labels(); this.rainOn = false;
     this.gov = { cost: 0, bad: 0, good: 0, wait: GOV_WAIT, upAt: -1e9, prev: 0 };            // the quality governor's smoothed state
     this.waterGr = null; this.seaStrip = undefined; this.seaKey = -1;                          // the sea: its colours for the light step, and the one strip it is painted into (made on first use)
-    this.gc = null; this.gcKey = new Float64Array(9); this.gcSeen = 0; this.gcValid = false; // the ground cache: an offscreen copy of the terrain for a still camera
-    this.items = []; this.itemPool = []; this.vz = new Set(); this.carList = Array.from({ length: CARS }, () => ({ gx: 0, gy: 0, i: 0, key: 0, horiz: true, fade: 1 }));
+    this.gc = null; this.gcKey = new Float64Array(9); this.gcSeen = 0; this.gcValid = false; this.gcHoles = 0; this.gcMore = false; // the ground cache: an offscreen copy of the terrain for a still camera; the pieces of the window nothing covers (the sea shows); the ground wants another frame
+    this.veil = null; this.veilHold = false;                                                  // the canvas held clear while its first ground is made (veil.js)
+    this.items = []; this.itemPool = []; this.vz = new Set(); this.carList = Array.from({ length: CARS }, () => ({ gx: 0, gy: 0, i: 0, key: 0, horiz: true, ang: 0, fade: 1 }));
     this.vis = true; this.dprDown = false; this.mm = null; this.mmFn = null; this.ledLast = undefined; this.tod = { night: 0, dusk: 0 }; this.unlockHash = 0; this.itemN = 0;                                                         // is the canvas on screen; the last ledger entry the world has seen
     this.lod = lodOf(0.9); this.gnd = { zoom: 1, far: false, mode: 0, see: null };                // the zoom's level-of-detail record (lod.js) and the ground pass's record for its layers (stack.js), both reused every frame
     this.decals = new Map();                                                                      // per district: its animated decals (water, pulses) drawn live over the cached ground
     this.player = { x: 0, y: 0, path: [], zone: 1, moving: false, dir: 1, speed: 16, placed: false };
+    this.peerList = []; this.peerLayer = null; this.peerLoad = null;                              // the classmates the screen gave (setPeers), the module that draws them and the import that fetches it (js/world/peers.js, loaded when the first one is given)
     this.zpip = new Uint8Array(3 * (Math.max(...LAYOUT.ids) + 1));                                // per district: pipelines running, paused, starved (for the whole-island pips)
     this.env = { t: 0, night: 0, wind: 1, dim: 0, tier: 0, farMix: 1, surge: false, crunch: false, tariff: false, far: false, lite: false, locked: false, zoff: 0, lights: this.lights };
     this.reveal = {}; this.far = false;
@@ -94,7 +98,7 @@ export class World {
   // ------------------------------------------------------------------ lifecycle
   attach(host) {
     host.replaceChildren(this.cv);
-    this.host = host;
+    this.host = host; this.holdVeil();
     if (!this.ro) { this.ro = new ResizeObserver(() => this.resize()); }
     this.ro.disconnect(); this.ro.observe(host);
     // a canvas that is not on screen (a hidden panel, a covered tab) is not drawn: the loop keeps its place and costs nothing until it is seen again
@@ -138,7 +142,28 @@ export class World {
     return ledger.within();
   }
   start() { if (this.running) return; this.running = true; this.last = performance.now(); this.raf = requestAnimationFrame((t) => this.frame(t)); }
-  stop() { this.running = false; cancelAnimationFrame(this.raf); this.raf = 0; this.zin.cancel(); }
+  stop() { this.running = false; cancelAnimationFrame(this.raf); this.raf = 0; this.zin.cancel(); this.liftVeil(true); } // (a loop that is stopped will not show the canvas by itself)
+
+  // ------------------------------------------------------------------ the veil (veil.js)
+  /** Hold the canvas clear until its ground is made. Not for the rig (it bakes the whole window at once and reads pixels), not where there is nothing to wait for (no offscreen surfaces: the ground is drawn straight). */
+  holdVeil() {
+    this.veil = null; this.veilHold = false;
+    if ((typeof window !== 'undefined' && window.__rig) || typeof OffscreenCanvas !== 'function' || (this.gcValid && this.gc && this.gc.size)) return;
+    const v = this.veil = { on: true, t0: 0 }; this.veilHold = true; this.cv.style.transition = 'none'; this.cv.style.opacity = '0';
+    if (typeof setTimeout === 'function') { const t = setTimeout(() => { if (this.veil === v && v.t0) this.liftVeil(); }, VEIL_MAX_MS + 100); t?.unref?.(); } // (a loop that sleeps under reduced motion or on a hidden panel must not keep the canvas clear)
+  }
+  /** One frame of the veil: its age is counted from the first frame the world draws (the modules and the scene are not the ground's time), and what it asks of the ground is `veilHold` (veil.js). */
+  stepVeil(now) {
+    const v = this.veil; if (!v || !v.on) return; if (!v.t0) v.t0 = now;
+    const what = veilAt(now - v.t0, this.gcValid, this.gcHoles === 0); this.veilHold = what === 'hold';
+    if (what === 'show') this.liftVeil();
+  }
+  /** Bring the canvas in: over VEIL_FADE_MS, or at once (`now`, and under reduced motion). */
+  liftVeil(now = false) {
+    const v = this.veil; if (!v || !v.on) return; v.on = false; this.veilHold = false;
+    const fade = !now && !this.reduced(); this.cv.style.transition = fade ? `opacity ${VEIL_FADE_MS}ms ease-out` : 'none'; this.cv.style.opacity = '1';
+    if (typeof setTimeout === 'function') { const t = setTimeout(() => { if (this.veil === v) { this.cv.style.transition = ''; this.cv.style.opacity = ''; } }, VEIL_FADE_MS + 100); t?.unref?.(); } // (and the inline style goes: a canvas that is shown has nothing of its own to say)
+  }
   /**
    * The pixel density the canvas is drawn at. The screen's own, to 2; at most SOFT_DPR where the canvas is drawn on the CPU. The quality governor takes a quarter off at
    * its fourth tier, and puts it back only below its second: a picture that tips between two tiers must not reallocate the canvas (and every layer made for it) each time.
@@ -362,6 +387,19 @@ export class World {
     this.syncPlayer();
     this.dirty = true;
   }
+  /**
+   * The other students who are playing in a district, as the session's `figures()` lists them ({ pid, name, z }). The world keeps a bounded copy (`cleanPeers`) and draws each as a flat figure with a name tag
+   * (js/world/peers.js, fetched with import() when the first one is given, so a world with no classmates never loads it). The same list again is no work.
+   */
+  setPeers(list) {
+    const next = cleanPeers(list);
+    if (samePeers(this.peerList, next) && (this.peerLayer || this.peerLoad || !next.length)) return;
+    this.peerList = next;
+    if (this.peerLayer) { this.peerLayer.set(this, next); this.dirty = true; return; }
+    if (!next.length || this.peerLoad) return;
+    this.peerLoad = import('./peers.js').then((m) => { this.peerLayer = m; try { m.set(this, this.peerList); } catch (err) { this.fault(err, 'peers'); } this.dirty = true; },
+      () => { const t = setTimeout(() => { this.peerLoad = null; }, 5000); t?.unref?.(); }); // a connection that blinked: the next list asks again, not before five seconds have passed
+  }
   /** A district just opened: its fog lifts and its lights come on (instantly under reduced motion). */
   startReveal(z) { if (!this.reduced()) { this.reveal[z] = { t0: this.t, dur: REVEAL_MS }; this.revealBurst(z); } this.api.reveal?.(z); this.dirty = true; }
   /** The opening of a district, as light: two rings open out along its ground and sparks rise from it. Under reduced motion there is no reveal, so none of this runs. */
@@ -435,19 +473,20 @@ export class World {
     if (document.hidden) { this.raf = requestAnimationFrame((t) => this.frame(t)); return; } // a hidden tab costs nothing (its callbacks do not run); one stays pending so the loop is alive when it is shown
     if (!this.vis) return;                       // a canvas that is not on screen costs nothing: the observer that sees it again marks it dirty, which wakes the loop
     const calm = this.reduced(), G = this.gov;
-    const animating = !calm || this.camTo || this.zin.pending || this.player.path.length || this.fx.active || this.revealing();
+    const animating = !calm || this.camTo || this.zin.pending || this.player.path.length || this.fx.active || this.revealing() || this.gcMore || (this.veil && this.veil.on); // (a ground that is not whole, or a canvas held back, keeps the loop going even when nothing moves: under reduced motion it would sleep on a half-made ground)
     if (!animating && !this.dirty) { G.prev = 0; return; } // nothing moves and nothing changed: no frame is asked for at all (a still picture), and the pause is never judged as a slow frame; the setter of `dirty` wakes the loop
     this.raf = requestAnimationFrame((t) => this.frame(t));
     const dt = Math.min(0.1, (ts - this.last) / 1000);
     if (ts - this.last < 1000 / this.fps - 1) return;
-    const t0 = performance.now(), gap = animating && G.prev && ts - G.prev < 250 ? ts - G.prev : 0; // the gap between two CONTINUOUS drawn frames (0 after a pause, and 0 for a frame drawn on demand: the redraws of a still picture are a quarter second apart and are not late)
+    const t0 = performance.now(), b0 = builds.n, gap = animating && G.prev && ts - G.prev < 250 ? ts - G.prev : 0; // the gap between two CONTINUOUS drawn frames (0 after a pause, and 0 for a frame drawn on demand: the redraws of a still picture are a quarter second apart and are not late)
     this.last = ts; this.t = ts;
     this.update(dt);
     this.draw();
+    if (this.veil && this.veil.on) this.stepVeil(ts);
     this.dirty = false; G.prev = animating ? ts : 0; this.repickHover();
-    this.govern(performance.now() - t0, gap);
+    this.govern(performance.now() - t0, gap, builds.n !== b0 || this.settling()); // (a frame that filled a cache or settles is not judged: governor.js BUILD_GRACE)
     if ((this.ledgerN = (this.ledgerN | 0) + 1) % 20 === 0) { this.ledgerSync(); if (!ledger.within(LEDGER_LIMIT_MB)) this.squeeze(); } // every few seconds: the pixel ledger against its ceiling
-    this.fps = this.slow > 4 ? 15 : this.slow > 2 ? 20 : 30; if (this.moving && this.slow < 3) this.fps = 60; // the 30 fps cap is for a still camera's idle motion: a camera that moves draws every refresh while the machine keeps up (docs/RENDER_PLAN.md section 5, DIAGNOSIS P4)
+    this.fps = this.slow > 4 ? 15 : this.slow > 2 ? 20 : 30; if ((this.moving || this.gcMore) && this.slow < 3) this.fps = 60; // the 30 fps cap is for a still camera's idle motion: a camera that moves, or a ground that is being made, draws every refresh while the machine keeps up (docs/RENDER_PLAN.md section 5)
     this.lite = this.slow > 2;
     if (Math.abs(this.targetDpr() - this.dpr) > 0.01) this.resize();
   }
@@ -456,6 +495,8 @@ export class World {
   set dirty(v) { this._dirty = v; if (v && this.running && !this.raf) this.raf = requestAnimationFrame((t) => this.frame(t)); }
   /** Is any district still opening? One that has finished is swept here (fxOf only sweeps the districts in view, and a reveal nobody looks at must not hold the ground cache off). */
   revealing() { let on = false; for (const k in this.reveal) { const r = this.reveal[k]; if (this.t - r.t0 >= r.dur) delete this.reveal[k]; else on = true; } return on; }
+  /** Is the picture settling (camera moving, ground not whole or wanting a frame)? Its frames are not judged by the governor: a zoom out at 4x took the tier to 4, which makes all of the ground again. */
+  settling() { return this.cacheOK() && !!(this.moving || this.gcMore || !this.gcValid); }
   /**
    * The quality governor. `slow` (0 to 6) is the tier. It steps down after a few frames of smoothed cost over SLOW_MS and back up only after a longer
    * spell under FAST_MS, so a single hitch changes nothing. If the picture tips over again soon after a step up, the wait for the next step up doubles
@@ -463,9 +504,12 @@ export class World {
    * two intervals late counts as slow however cheap its drawing was (the raster or the GPU is behind, which the drawing's own time cannot show).
    * The first frames after a resize are never judged (`warm`): a cold canvas and a fresh surface cost more than the steady state.
    */
-  govern(cost, gap) {
+  govern(cost, gap, built = false) {
     const G = this.gov;
     if (this.warm > 0) { this.warm--; return; }
+    // A frame that filled a cache paid a cost that is not repeated, and the one after it arrives late because of it: neither says what a steady frame costs (governor.js BUILD_GRACE says why, and how long this lasts).
+    if (built) { if ((G.run = (G.run | 0) + 1) <= BUILD_GRACE) { G.after = true; return; } } else G.run = 0;
+    if (G.after) { G.after = false; gap = 0; }
     G.cost += (judge(cost, gap, this.fps) - G.cost) * 0.2; // (the second signal: a frame that arrives late for the loop's own target counts as slow however cheap its drawing was; governor.js)
     if (G.cost > SLOW_MS) {
       G.good = 0;
@@ -493,13 +537,23 @@ export class World {
         const dx = e.tx - e.x, dy = e.ty - e.y, d = Math.hypot(dx, dy);
         e.moving = d > 0.06;
         if (e.moving) { const stp = Math.min(d, (calm ? 40 : sp) * dt); e.x += dx / d * stp; e.y += dy / d * stp; if (Math.abs(dx) > 0.01) e.dir = dx > 0 ? 1 : -1; if (dust) this.footstep(e, dt); }
-        if (e.leaving && (!e.moving || this.t - e.leaveAt > 4500)) this.ents.delete(id);
+        if (e.leaving && (calm || this.t >= leaveEnd(e.born, e.leaveAt))) this.ents.delete(id); // (a buyer goes when it has faded to nothing, wherever it has got to; under reduced motion it goes at once)
       } else if (e.gone && this.t - e.goneAt > 600) this.ents.delete(id);
       if (e.drop) { e.drop = Math.max(0, e.drop - (calm ? 999 : 180) * dt); if (!e.drop && dust) this.landed(e); }
     }
     // player walks
     const pl = this.player;
-    if (pl.path.length) { const [tx, ty] = pl.path[0], dx = tx - pl.x, dy = ty - pl.y, d = Math.hypot(dx, dy), v = pl.path.length > 1 ? pl.speed : Math.min(pl.speed, 5); if (d < 0.1) pl.path.shift(); else { const st = Math.min(d, (calm ? 4000 : v) * dt); pl.x += dx / d * st; pl.y += dy / d * st; if (Math.abs(dx) > 0.01) pl.dir = dx > 0 ? 1 : -1; } pl.moving = true; if (dust) this.footstep(pl, dt); } else pl.moving = false;
+    if (pl.path.length) {
+      // (the step is a distance, and it is spent along as many waypoints as it reaches: the roads bend in arcs of a dozen points and a step that stopped at every waypoint made a curve a stile)
+      let left = (calm ? 4000 : pl.path.length > 1 ? pl.speed : Math.min(pl.speed, 5)) * dt, guard = 64;
+      while (pl.path.length && left > 1e-6 && guard-- > 0) {
+        const [tx, ty] = pl.path[0], dx = tx - pl.x, dy = ty - pl.y, d = Math.hypot(dx, dy);
+        if (d < 0.1) { pl.path.shift(); if (pl.path.length === 1 && !calm) left = Math.min(left, Math.min(pl.speed, 5) * dt); continue; } // (the last stretch is walked slowly, as it was)
+        const st = Math.min(d, left); pl.x += dx / d * st; pl.y += dy / d * st; left -= st; if (Math.abs(dx) > 0.01) pl.dir = dx > 0 ? 1 : -1;
+        if (st >= d - 1e-9) pl.path.shift();
+      }
+      pl.moving = true; if (dust) this.footstep(pl, dt);
+    } else pl.moving = false;
     // particles and weather (the pool is fixed: nothing is allocated here)
     this.fx.update(dt, calm);
     this.rainOn = !!(env.crunch && !calm);
@@ -532,9 +586,12 @@ export class World {
     // what stands on the ground: scenery, entities, the player and the traffic, depth-sorted back to front. The list and its records are reused every frame.
     const vz = this.vz; vz.clear(); this.itemN = 0;
     const seeBox = (b) => b[2] > view.x0 && b[0] < view.x1 && b[3] > view.y0 && b[1] < view.y1;
+    // A district's props are drawn while its box is on the screen. The props that say `own` (a gate on its road, the ferry's gate, a footpath's deck; layout.js) belong to the district but do not stand in its box: they are culled by their own box, whether
+    // the district's box is on the screen or not, and the deck of a footpath is not dropped in the lite tier (a path that ends in the air: the author's screenshots 4 and 6). The district itself (its entities, its cloud) is still decided by its own box.
+    const farOnly = this.env.farMix <= 0.001, liteSmall = this.lite && cam.z < 0.6;
     for (const id of LAYOUT.ids) {
-      const D = DIST[id]; if (!seeBox(D.bb)) continue; vz.add(id);
-      for (const p of D.props) { if (p.sm && (this.env.farMix <= 0.001 || this.lite && cam.z < 0.6)) continue; if (p.bb[2] > view.x0 && p.bb[0] < view.x1 && p.bb[3] > view.y0 && p.bb[1] < view.y1) this.push(p.key, 's', p); }
+      const D = DIST[id], here = seeBox(D.bb); if (here) vz.add(id);
+      for (const p of here ? D.props : D.free) { if (p.sm && (farOnly || (liteSmall && !p.own))) continue; if (p.bb[2] > view.x0 && p.bb[0] < view.x1 && p.bb[3] > view.y0 && p.bb[1] < view.y1) this.push(p.key, p.t === 'gate' ? 'g' : 's', p); } // (a gate is in the list like any prop, but is drawn again after the clouds: it stands at the open end of a road, which the guarded district's cloud may cover)
     }
     for (const e of this.ents.values()) {
       if (e.type === 'truck') { const [gx, gy] = this.truckPos(e), x = sx(gx, gy), y = sy(gx, gy, zAt(gx, gy)); if (x > view.x0 && x < view.x1 && y > view.y0 && y < view.y1 + 60) this.push(gx + gy + 0.8, 'e', e); }
@@ -543,19 +600,23 @@ export class World {
       else { const [gx, gy] = this.posOf(e); if (this.onView(gx, gy, 80)) this.push(gx + gy + 0.5, 'e', e); }
     }
     if (this.onView(this.player.x, this.player.y, 80)) this.push(this.player.x + this.player.y + 0.5, 'p', null);
+    if (this.peerLayer) this.peerLayer.queue(this, view, vz);       // the classmates (peers.js) join the depth-sorted list, and nothing at all is done while there are none
     if (!this.reduced()) for (const c of this.cars()) if (this.onView(c.gx, c.gy, 40)) this.push(c.key, 'c', c);
-    const items = this.items; items.length = this.itemN; items.sort(BY_KEY);
+    const items = this.items, gates = this.gateList || (this.gateList = []); items.length = this.itemN; items.sort(BY_KEY); gates.length = 0;
     for (let n = 0; n < items.length; n++) {
       const it = items[n];
       try {
         if (it.k === 's') runLayer('static', this, ctx, view, it.a);
+        else if (it.k === 'g') gates.push(it.a);
         else if (it.k === 'e') this.drawEnt(ctx, it.a);
         else if (it.k === 'p') runLayer('player', this, ctx, view);
+        else if (it.k === 'q') runLayer('peers', this, ctx, view, it.a);
         else runLayer('car', this, ctx, view, it.a);
       } catch (err) { ctx.restore?.(); ctx.globalAlpha = 1; this.fault(err, it.k + ':' + (it.a?.t || it.a?.type || it.a?.i)); }
     }
     if (!map && this.cam.z < 0.4) for (const id of vz) { const D = DIST[id], open = this.unlocked?.has(id) ?? true; this.hits.push({ kind: 'zone', id, eid: 'tag:' + id, zone: id, label: open ? `Travel to ${D.name}` : `${D.name} (locked: opens at ${money(D.gate)} net worth)`, locked: !open, quick: true, gate: D.gate, circle: [sx(D.cx, D.cy), sy(D.cx, D.cy, D.z) - 70, 44 / this.cam.z] }); }
     try { runLayer('clouds', this, ctx, view, vz); } catch (err) { ctx.restore?.(); this.fault(err, 'fog'); }
+    for (let n = 0; n < gates.length; n++) { try { runLayer('static', this, ctx, view, gates[n]); } catch (err) { ctx.restore?.(); ctx.globalAlpha = 1; this.fault(err, 'gate'); } } // the gates last: a barrier at the open end of a road is never hidden under the cloud of the district it keeps shut
     if (this.hover) { const k = this.hover.kind + ':' + this.hover.id, fresh = this.hits.find((h) => h.kind + ':' + h.id === k); if (fresh) this.hover = fresh; this.drawHover(ctx); }
     // screen-space passes, back to front: the grade (tint, light pools, atmosphere), the map's routes, weather, floating dust, the labels, then particles
     this.toScreen(ctx);
@@ -660,6 +721,33 @@ Object.assign(World.prototype, seaMethods, groundMethods, coastMethods, terrainM
 
 const footBox = (gx, gy, w, d, z, h) => [(gx - gy - d) * HW - 6, (gx + gy) * HH - z - h - 6, (gx + w - gy) * HW + 6, (gx + w + gy + d) * HH - z + 4];
 const blockPoly = (D) => [P(D.ox, D.oy, D.z), P(D.ox + BW, D.oy, D.z), P(D.ox + BW, D.oy + BD, D.z), P(D.ox, D.oy + BD, D.z)];
+
+// ---------------------------------------------------------------- the classmates the screen gives (setPeers)
+const PEERS_MAX = 400, PEER_NAME = 24, PEER_PID = 48;
+/** An alias as a name tag may carry it: the cleaner every name goes through (js/names.js: nothing invisible or reordering in it, the blank fillers too), trimmed, at most 24 characters, and the cut falls between characters, never inside one. */
+function peerName(s) {
+  const t = cleanName(s, PEER_NAME); let out = '';
+  for (const ch of t) { if (out.length + ch.length > PEER_NAME) break; out += ch; } // (a tag is as wide as its text: no more than 24 units of it, as it always was, whatever the alias allows)
+  return out.trimEnd();
+}
+/**
+ * The list the screen gives, as the world keeps it: a fresh list of at most PEERS_MAX records { pid, name, z } and nothing else of what came in, each field checked again (pid a string of 1 to 48 characters, name a
+ * string, z one of the island's districts), the first of a pid kept, everything else dropped. No more than twice the cap is looked at, whatever the list holds; what is not a list is an empty one.
+ */
+function cleanPeers(list) {
+  const out = [], seen = new Set();
+  if (!Array.isArray(list)) return out;
+  for (let i = 0, n = Math.min(list.length, PEERS_MAX * 2); i < n && out.length < PEERS_MAX; i++) {
+    try {
+      const e = list[i]; if (e === null || typeof e !== 'object') continue;
+      const pid = e.pid, name = e.name, z = e.z;
+      if (typeof pid !== 'string' || !pid || pid.length > PEER_PID || typeof name !== 'string' || !Number.isInteger(z) || !Object.hasOwn(SPOTS, z) || seen.has(pid)) continue;
+      seen.add(pid); out.push({ pid, name: peerName(name), z });
+    } catch { /* a record that throws is not a classmate */ }
+  }
+  return out;
+}
+const samePeers = (a, b) => a.length === b.length && a.every((p, i) => p.pid === b[i].pid && p.name === b[i].name && p.z === b[i].z);
 
 function inPoly(poly, x, y) {
   let c = false;

@@ -22,7 +22,7 @@ const fresh = () => { for (const k of [...mem.keys()]) if (k.startsWith('t.')) m
 // ---------------------------------------------------------------- hand-made lessons (valid against the schema in docs/V2_DESIGN.md section 12)
 const TB = (right = 1) => ({ q: 'Why did the first buyer pay more?', options: [0, 1, 2].map((i) => ({ text: `Option ${'ABC'[i]}`, correct: i === right, why: i === right ? 'Because need and fit set the price.' : `A tempting idea ${i}, and why it fails.` })) });
 const WHY = { title: 'Why it worked', body: ['Value is use to a particular buyer.', 'Fit is how well tags match.'], formula: 'fit = min(1, strongest + 0.15 x others)', example: { setup: 'A paperclip meets a student.', steps: ['Strongest like is 1.0.', 'Fit 1.00.'], result: 'About 1.35x.' } };
-const mk = (id, zone, setup, steps, win, extra = {}) => ({ id, title: 'Lesson ' + id, icon: '🎯', zone, concept: 'utility-fit', minutes: 2, intro: 'A scene for ' + id + '.', setup: { clock: 'paused', features: ['stock', 'market', 'codex'], ...setup }, steps, win, why: WHY, teachBack: TB(), reward: { xp: 120, codex: ['utility-fit'], points: 1 }, ...extra });
+const mk = (id, zone, setup, steps, win, extra = {}) => ({ id, title: 'Lesson ' + id, zone, concept: 'utility-fit', minutes: 2, intro: 'A scene for ' + id + '.', setup: { clock: 'paused', features: ['stock', 'market', 'codex'], ...setup }, steps, win, why: WHY, teachBack: TB(), reward: { xp: 120, codex: ['utility-fit'], points: 1 }, ...extra });
 const ui = (id) => ({ type: 'ui', ui: 'open-drawer', id });
 const ev = (event, match) => ({ type: 'event', event, ...(match ? { match } : {}) });
 const step = (id, anchor, wait) => ({ id, say: `Do ${id}.`, anchor, wait, hint: `Hint for ${id}.` });
@@ -335,7 +335,7 @@ test('saved state: done and skipped lessons, where to resume, and when the Acade
 // ---------------------------------------------------------------- the cards
 test('the cards are clean HTML: intro, coach, why, teach-back (before, after a miss, solved, revealed) and reward', () => {
   const m = LESSONS[0], st = { done: ['t01'], skipped: [], finished: false };
-  const lookup = (id) => ({ 'utility-fit': { id, title: 'Utility & Fit', icon: '🎯', summary: 'Value is <use> to a buyer.' } })[id];
+  const lookup = (id) => ({ 'utility-fit': { id, title: 'Utility & Fit', summary: 'Value is <use> to a buyer.' } })[id];
   const intro = D.introHTML(m, { index: 0, total: 8, st, concept: lookup('utility-fit'), replay: false, missions: LESSONS });
   const cards = {
     intro, introReplay: D.introHTML(m, { index: 0, total: 8, st, concept: null, replay: true, missions: LESSONS }),
@@ -351,14 +351,22 @@ test('the cards are clean HTML: intro, coach, why, teach-back (before, after a m
     rewardSkipped: D.rewardHTML(m, { xp: 0, points: 0, newCodex: ['utility-fit'], knownCodex: [] }, lookup, { skipped: true, index: 0, total: 8 }),
   };
   for (const [name, html] of Object.entries(cards)) assert.deepEqual(checkHTML(html, name), []);
-  assert.match(cards.intro, /Lesson 1 of 8/); assert.match(cards.intro, /About 2 min/); assert.match(cards.intro, /The Scrap Yard|Scrap/); assert.match(cards.intro, /Utility &amp; Fit/); assert.match(cards.intro, /Start the lesson/);
+  assert.match(cards.intro, /Lesson 1 of 8/); assert.match(cards.intro, /About 2 min/); assert.match(cards.intro, /The Scrap Yard|Scrap/); assert.match(cards.intro, />Begin</);
+  // the scene does not give the lesson away (copy pass, work order of 2026-11-02: play first, read after): the idea is named by the result and the reward, not by a chip before the first step
+  assert.ok(!/Utility &amp; Fit|You will learn/.test(cards.intro), 'the scene says what happens, not what it teaches');
   assert.equal((cards.intro.match(/class="ac-pip /g) || []).length, LESSONS.length); assert.match(cards.intro, /ac-pip done/);
-  assert.match(cards.introReplay, /Replay the lesson/); assert.match(cards.introReplay, /pays no new XP/);
+  assert.match(cards.introReplay, />Replay</); assert.match(cards.introReplay, /pays no new XP/); assert.ok(!/pays no new XP/.test(cards.intro), 'the first play has no footnote');
+  assert.match(D.introHTML(LESSONS[1], { index: 1, total: 8, st, replay: false, missions: LESSONS }), /ac-pip done fresh/, 'the pip of the lesson just finished is the one that lights up'); assert.ok(!/fresh/.test(cards.intro), 'the first scene has no lesson behind it');
   assert.match(cards.coach, /Step 1 of 2/); assert.match(cards.coach, /Show me/); assert.match(cards.coach, /Skip lesson/); assert.ok(!/Hint:/.test(cards.coach));
   assert.match(cards.coachHint, /Hint:/); assert.match(cards.coachHint, /gold frame/); assert.match(cards.coachHint, /ac-continue/); assert.match(cards.coachHint, /aria-pressed="true"/); assert.match(cards.coachHint, /Restart/);
   assert.match(cards.coachConfirm, /ac-skip-yes/); assert.match(cards.coachFinish, /Last step/);
   assert.match(cards.stranded, /Closed early/); assert.match(cards.stranded, /That sale closed the lesson early/); assert.match(cards.stranded, /data-act="ac-restart"/);
-  assert.match(cards.why, /fit = min\(1/); assert.match(cards.why, /<ol><li>Strongest like is 1\.0\./); assert.match(cards.why, /Result:/); assert.match(cards.whySkipped, /skipped the hands-on part/); assert.match(cards.why, /Test myself/);
+  assert.match(cards.why, /fit = min\(1/); assert.match(cards.why, /<ol><li>Strongest like is 1\.0\./); assert.match(cards.why, /Result:/); assert.match(cards.whySkipped, /skipped the hands-on part/); assert.match(cards.why, /Check yourself/);
+  // the result opens on one idea and folds the rest: the paragraphs under "Why it works", the formula and the worked example under "The math", both closed until the player asks
+  assert.equal((cards.why.match(/<details class="ac-more">/g) || []).length, 2, 'two folds'); assert.ok(!/<details[^>]*\bopen\b/.test(cards.why), 'both are closed'); assert.match(cards.why, /<summary>Why it works<\/summary>/); assert.match(cards.why, /<summary>The math<\/summary>/);
+  assert.match(cards.why, /class="ac-gist"/, 'the idea to keep is open (a lesson with no gist of its own shows its first paragraph)');
+  assert.ok(cards.why.indexOf('ac-gist') < cards.why.indexOf('<details') && !/ac-gist[^<]*<\/p>[\s\S]*<pre/.test(cards.why.slice(0, cards.why.indexOf('<details'))), 'the formula is never open on the page');
+  assert.match(D.whyHTML({ ...m, why: { ...m.why, gist: 'One idea to keep.' } }, {}), /<p class="ac-gist">One idea to keep\.<\/p>/, 'a lesson\'s own gist is the one shown');
   assert.equal((cards.teach0.match(/data-act="ac-pick"/g) || []).length, 3, 'three large options'); assert.ok(!/ac-why/.test(cards.teach0), 'no reasons before a pick');
   assert.match(cards.teachMiss, /Not quite/); assert.match(cards.teachMiss, /tempting idea 0/); assert.match(cards.teachMiss, /Show me the answer/); assert.ok(!/need and fit set/.test(cards.teachMiss), 'a wrong pick does not give the answer away');
   assert.match(cards.teachOk, /ac-teach-next/); assert.match(cards.teachOk, /need and fit set the price/); assert.match(cards.teachOk, /tempting idea 0/, 'the miss is kept with its reason'); assert.match(cards.teachOk, /Got it/);
@@ -378,9 +386,10 @@ test('the cards escape what lessons say', () => {
   const evil = mk('ev', 1, {}, [], { event: 'pitch' }, { title: '<evil1>', intro: '<evil2>', why: { title: '"><evil3>', body: ['<evil4>'], formula: 'a <evil5> b & c', example: { setup: '<evil6>', steps: ['<evil7>'], result: '<evil8>' } },
     teachBack: { q: '<evil9>', options: [{ text: '<evil10>', correct: true, why: '<evil11>' }, { text: 'b', correct: false, why: 'x' }, { text: 'c', correct: false, why: 'y' }] } });
   const html = [D.introHTML(evil, { index: 0, total: 1, st: { done: [], skipped: [] }, missions: [evil] }), D.whyHTML(evil, {}), D.teachHTML(evil, A.pickTeach(evil.teachBack, A.newTeach(), 0).state),
-    D.coachHTML({ index: 0, total: 1, say: '<evil12>', hint: '<evil13>' }, { hint: true, title: '<evil14>' }), D.rewardHTML(evil, { xp: 1, points: 0, newCodex: ['x'], knownCodex: [] }, () => ({ id: 'x', title: '<evil15>', icon: '<evil16>', summary: '<evil17>' }), {})].join('');
+    D.coachHTML({ index: 0, total: 1, say: '<evil12>', hint: '<evil13>' }, { hint: true, title: '<evil14>' }), D.rewardHTML(evil, { xp: 1, points: 0, newCodex: ['x'], knownCodex: [] }, () => ({ id: 'x', title: '<evil15>', icon: '<oldicon>', summary: '<evil16>' }), {})].join('');
   assert.ok(!/<evil/.test(html), 'nothing from a lesson is markup');
-  for (let i = 1; i <= 17; i++) assert.ok(html.includes(`&lt;evil${i}&gt;`), `evil${i} is shown as text`);
+  for (let i = 1; i <= 16; i++) assert.ok(html.includes(`&lt;evil${i}&gt;`), `evil${i} is shown as text`);
+  assert.ok(!/oldicon/.test(html), 'a page from an older build that still carries an icon prints none: the cards have no picture');
 });
 
 // ---------------------------------------------------------------- the driver's edges (no game screen needed)
@@ -396,7 +405,7 @@ test('mountAcademy: no lessons ends at once; an unknown lesson id ends at once; 
   click(r, 'ac-leave'); assert.equal(skipped, 1); assert.equal(doneCalls, 0); cleanup(); cleanup();
   fresh(); store.set('academy', ['t01', 't02']);
   const r2 = root(); D.mountAcademy(r2, {}, { missions: LESSONS, store }); assert.match(r2.innerHTML, /Lesson t03/, 'resumes where the player stopped');
-  const r3 = root(); D.mountAcademy(r3, {}, { missions: LESSONS, only: 't02', store }); assert.match(r3.innerHTML, /Lesson t02/); assert.match(r3.innerHTML, /Replay the lesson/);
+  const r3 = root(); D.mountAcademy(r3, {}, { missions: LESSONS, only: 't02', store }); assert.match(r3.innerHTML, /Lesson t02/); assert.match(r3.innerHTML, />Replay</);
   fresh();
 });
 
