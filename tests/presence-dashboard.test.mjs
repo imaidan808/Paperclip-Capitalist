@@ -97,7 +97,7 @@ test('D3: a room that cannot carry presence says it updates every 4 seconds and 
   assert.match(I.instructorParts(S, {}).live, /Updates every 4 s/, 'and the dashboard hands the panel on');
   const grade = I.instructorParts(S, {}).grade;
   assert.doesNotMatch(grade, /<th scope="col">Now<\/th>/, 'no Now column where nothing says where anyone is');
-  assert.match(grade, /colspan="10"/, 'and the empty row spans the ten columns it has');
+  assert.match(grade, /colspan="11"/, 'and the empty row spans the eleven columns it has (the ten, and the Admin column)');
 });
 
 test('D4: a live room nobody is in says so', () => {

@@ -28,8 +28,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const TYPES = new Set(['hello', 'bye', 'snap', 'clock', 'inject', 'rewind', 'rewound', 'offer', 'accept', 'confirm', 'abort', 'reject', 'deliver', 'ack', 'decline', 'withdraw', 'recall', 'holding', 'free', 'royalty', 'flag', 'here', 'act']);
-const INSTRUCTOR_ONLY = new Set(['clock', 'inject', 'rewind']);
+const TYPES = new Set(['hello', 'bye', 'snap', 'clock', 'inject', 'rewind', 'rewound', 'offer', 'accept', 'confirm', 'abort', 'reject', 'deliver', 'ack', 'decline', 'withdraw', 'recall', 'holding', 'free', 'royalty', 'flag', 'here', 'act', 'grant', 'visible']);
+const INSTRUCTOR_ONLY = new Set(['clock', 'inject', 'rewind', 'grant', 'visible']); // grant: cash given or taken, visible: multiplayer on or off for one founder (both go to that founder alone: they carry `to`)
 const PRESENCE = new Set(['here', 'act']);
 const PID = /^[A-Za-z0-9_.-]{1,24}$/;
 const KEY = /^[A-Za-z0-9_-]{16,64}$/;
