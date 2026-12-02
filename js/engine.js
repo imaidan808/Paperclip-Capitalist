@@ -1831,6 +1831,21 @@ export class Game {
     for (const k of [...this.ckpt.keys()]) if (k > best) this.ckpt.delete(k);
     return this.s.hour;
   }
+  /**
+   * The instructor's hand on a run (js/session.js, the 'grant' message): cash given or taken, written to the ledger as an `admin` row and told to the founder. Taking never takes more than the run holds
+   * (cash is not driven negative: an overdraft is a founder's own doing). Answers { ok, msg, applied }.
+   */
+  adminCash(amount) {
+    const s = this.s; if (s.over) return fail('This run is over.');
+    const a = Math.round(+amount * 100) / 100;
+    if (!isNum(a) || a === 0 || Math.abs(a) > 1e7) return fail('That is not an amount that can be given or taken.');
+    const applied = a < 0 ? -Math.min(-a, Math.max(0, s.cash)) : a;
+    if (applied === 0) return fail('There is no cash to take.');
+    s.cash += applied;
+    this.led('admin', applied > 0 ? 'Cash given by your instructor' : 'Cash taken by your instructor', applied);
+    this.note(applied > 0 ? 'good' : 'warn', `Your instructor ${applied > 0 ? 'gave you' : 'took'} ${money(Math.abs(applied))}.`);
+    return ok(`${applied > 0 ? 'Gave' : 'Took'} ${money(Math.abs(applied))}.`, { applied });
+  }
   toJSON() { return this.s; }
   niches48() {
     const out = {}, from = this.s.hour - 48;

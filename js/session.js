@@ -64,6 +64,8 @@ const MAX_SETTLED = 200;               // swaps remembered as settled (to acknow
 const MAX_LOCKS = 2;                   // ...and holds one offer for a classmate at most this many times
 const CKPT_KEEP = 9, CKPT_BUDGET = 2e6; // daily checkpoints kept across a reload: how many, and about how many characters in all
 const RESERVED = /^(NPC|SYN)-/;
+/** What classmates send each other: a founder whose multiplayer is off hears none of it (js/session.js _handle). */
+const PEER_TYPES = new Set(['hello', 'snap', 'offer', 'accept', 'confirm', 'deliver', 'ack', 'recall', 'holding', 'free', 'abort', 'reject', 'decline', 'withdraw', 'royalty']);
 const peerId = (x) => { const id = cleanId(x); return id && id.length <= 24 && !RESERVED.test(id) ? id : null; };
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const usd = (x) => '$' + x.toFixed(2);
@@ -115,6 +117,7 @@ export class Session {
     this.difficulty = DEFAULT_DIFFICULTY();
     this.ghosts = 36; this.algo = true;
     this.instructorSeen = 0; this.instructorPid = null; this.listeners = new Set();
+    this.mpHidden = false; this.adminSeen = new Set(); this.hidden = new Set(); this.adminLog = []; // multiplayer off for this founder (the instructor's word); grants already applied; the founders an instructor has hidden; what the instructor gave and took
     this.clockAdopted = true;        // a student in a room is false until the class clock has been heard, or none has come for CLOCK_WAIT_MS and the run goes on by itself
     this.clockHeard = true;          // ...and this one stays false until the class clock REALLY has been heard, however late: the first one rebases a run nobody has played yet
     this.joinedAt = 0;
@@ -244,7 +247,7 @@ export class Session {
     this.worldSeed = code;
     // every role reads the same market: the instructor's heat map must show what the students' prices are made of
     this.cohort.seed = code; this.cohort.ghosts = this.ghosts; this.cohort.refresh();
-    this.joinedAt = Date.now(); this.instructorSeen = 0; this.instructorPid = null;
+    this.joinedAt = Date.now(); this.instructorSeen = 0; this.instructorPid = null; this.mpHidden = false; this.adminSeen = new Set(); this.hidden = new Set(); this.adminLog = [];
     this.recovering = role === 'instructor' && recover === true;
     if (this.recovering) this.clock = new Clock({ hour: 0, paused: true, speed: 1 }); // (a clock of hour 0 sent to a class that is on day 40 would stand it still: see _sendClock)
     if (role === 'student') {
@@ -329,10 +332,25 @@ export class Session {
   }
   _handle(m, from) {
     const g = this.game;
+    // a founder whose multiplayer is off sees no classmate and trades with none: only what the instructor sends reaches them
+    if (this.mpHidden && this.mode === 'student' && m.role !== 'instructor' && PEER_TYPES.has(m.t)) return;
     switch (m.t) {
+      case 'grant': {
+        if (!g || this.mode !== 'student' || m.to !== this.pid || !this._isInstructor(m, from)) return;
+        const id = cleanId(m.id); if (!id || this.adminSeen.has(id)) return; // a message that arrives twice is applied once
+        this.adminSeen.add(id); if (this.adminSeen.size > 200) this.adminSeen.delete(this.adminSeen.values().next().value);
+        if (g.adminCash(m.amount).ok) { this.emit('change'); this._snapSoon(); }
+        break;
+      }
+      case 'visible': {
+        if (this.mode !== 'student' || m.to !== this.pid || !this._isInstructor(m, from)) return;
+        this._setVisible(m.visible !== false);
+        break;
+      }
       case 'hello': {
         this._admit(from, false);
         if (!this._peer(from, m)) return;
+        if (this.mode === 'instructor' && this.hidden.has(from)) this.room?.send({ t: 'visible', to: from, visible: false }); // a founder who comes back is still hidden
         if (this.mode === 'instructor') this._clockSoon(); else if (g) this._snapSoon();
         break;
       }
@@ -343,6 +361,7 @@ export class Session {
         break;
       }
       case 'snap': {
+        if (typeof m.to === 'string' && m.to !== this.pid) return; // a hidden founder's snapshot is addressed to the instructor: a classmate that hears it (the same-browser room has no relay to keep it back) leaves it
         if (m.role !== 'student') return;
         const snap = cleanSnap(m.snap, from);
         const p = snap && this._admit(from, true) && this._peer(from, m);
@@ -481,7 +500,15 @@ export class Session {
     const now = Date.now();
     if (!force && now - this.t.snap < 4000) return;
     this.t.snap = now;
-    this.room.send({ t: 'snap', snap: this.game.publicSnapshot(include) });
+    // multiplayer off: the snapshot goes to the instructor alone (the dashboard still sees this founder), never to the room
+    this.room.send({ t: 'snap', snap: this.game.publicSnapshot(include), ...(this.mpHidden ? { to: this.instructorPid || '_' } : {}) });
+  }
+  /** The instructor's word on this founder's multiplayer: off forgets every classmate and tells the room nothing from now on; on shows the room again at the next snapshot. */
+  _setVisible(visible) {
+    this.mpHidden = !visible;
+    if (this.mpHidden) { for (const [pid] of [...this.peers]) if (pid !== this.instructorPid) this.peers.delete(pid); this.incoming = []; this.cohort.setPeers([]); }
+    this.emit('change');
+    this._sendSnap(true);
   }
   _sendClock() {
     if (this.mode !== 'instructor' || !this.room || this.recovering) return; // a recovered room has not heard the class's hour yet: the clock it would send is a made-up one
@@ -936,6 +963,29 @@ export class Session {
     this.emit('change');
     return { ok: true, msg: 'Shock sent to the class.', id, atHour: at };
   }
+  /** Instructor: give a founder cash (amount above 0) or take it (below 0). It goes to that founder alone and is applied once (js/engine.js adminCash). */
+  grant(pid, amount) {
+    if (this.mode !== 'instructor') return { ok: false, msg: 'Only the instructor can do that.' };
+    const to = peerId(pid), a = Math.round(+amount * 100) / 100;
+    if (!to) return { ok: false, msg: 'Pick a founder first.' };
+    if (!Number.isFinite(a) || a === 0 || Math.abs(a) > 1e6) return { ok: false, msg: 'Enter an amount from $0.01 to $1,000,000.' };
+    const held = this._holdWhileRecovering('the cash'); if (held) return held;
+    const id = `adm-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`;
+    this.room?.send({ t: 'grant', to, amount: a, id });
+    this.adminLog.unshift({ at: Date.now(), pid: to, amount: a }); if (this.adminLog.length > 50) this.adminLog.length = 50;
+    this.emit('change');
+    return { ok: true, msg: `${a > 0 ? 'Gave' : 'Took'} $${Math.abs(a).toLocaleString('en-US')} ${a > 0 ? 'to' : 'from'} ${this.peers.get(to)?.handle || to}.`, id };
+  }
+  /** Instructor: switch one founder's multiplayer off (hidden from classmates, sees none, trades with none) or back on. The founder stays on this dashboard either way. */
+  setVisible(pid, visible) {
+    if (this.mode !== 'instructor') return { ok: false, msg: 'Only the instructor can do that.' };
+    const to = peerId(pid); if (!to) return { ok: false, msg: 'Pick a founder first.' };
+    if (visible) this.hidden.delete(to); else this.hidden.add(to);
+    this.room?.send({ t: 'visible', to, visible: !!visible });
+    this.emit('change');
+    return { ok: true, msg: `${this.peers.get(to)?.handle || to} is ${visible ? 'visible to classmates again' : 'hidden from classmates'}.` };
+  }
+  isHidden(pid) { return this.hidden.has(pid); }
   setDifficulty(patch) { Object.assign(this.difficulty, cleanDifficulty(patch)); this._sendClock(); this.emit('change'); }
   setGhosts(n) { this.ghosts = Math.round(num(+n, 0, 200, this.ghosts)); this.cohort.ghosts = this.ghosts; this.cohort.refresh(); this._sendClock(); this.emit('change'); } // refresh: the heat map must not keep showing the old herd
   setAlgo(on) { this.algo = !!on; this._sendClock(); this.emit('change'); }
